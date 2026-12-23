@@ -59,16 +59,26 @@ enum Insert {
 
     // MARK: Delivering
 
-    /// Puts `text` where focus is now (`start` is where it was when the take
-    /// began, so the result can say it moved). `done` runs on the main thread.
-    static func deliver(_ text: String, from start: Focus?, done: @escaping @MainActor (Outcome) -> Void) {
+    /// The app with keyboard focus: all a take needs to know as it starts,
+    /// in one question instead of three (each can wait 250 ms for a stuck app).
+    static func focusedApp() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.25)
+        var pid: pid_t = 0
+        if let element = element(system, kAXFocusedUIElementAttribute), AXUIElementGetPid(element, &pid) == .success { return pid }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    /// Puts `text` where focus is now (`start` had it when the take began, so
+    /// the result can say it moved). `done` runs on the main thread.
+    static func deliver(_ text: String, from start: pid_t?, done: @escaping @MainActor (Outcome) -> Void) {
         let began = Clock.now()
         // The shortcut's modifiers, still held, would turn ⌘V into ⌥⌘V.
         waitForModifiers(until: began + 300_000_000) {
             let now = focus()
             var outcome = Outcome(
                 app: now.name, bundle: now.bundle,
-                moved: start.map { $0.pid != nil && $0.pid != now.pid } ?? false)
+                moved: start != nil && start != now.pid)
             @MainActor func finish() {
                 Log.event("insert", [
                     "method": outcome.method ?? "none", "bundle": now.bundle,
@@ -81,19 +91,19 @@ enum Insert {
                 Clipboard.shared.keep(text)
                 outcome.method = "copied"
                 outcome.kind = "permission"
-                outcome.message = "Lowtide needs Accessibility to type into apps. The text is on the clipboard."
+                outcome.message = "Copied. Pasting needs Accessibility"
                 return finish()
             }
             if now.secure {
                 outcome.kind = "secure-input"
-                outcome.message = "A password field has focus, so nothing was typed or kept."
+                outcome.message = "Password field: nothing typed"
                 return finish()
             }
             if now.pid == nil {
                 Clipboard.shared.keep(text)
                 outcome.method = "copied"
                 outcome.kind = "no-focus"
-                outcome.message = "Nothing had a text field in focus. The text is on the clipboard."
+                outcome.message = "Copied: no text field in focus"
                 return finish()
             }
             // Electron with Accessibility off, games, Qt and Java apps report
@@ -345,6 +355,7 @@ final class Clipboard {
 
     private let board = NSPasteboard.general
     private var prepared: (change: Int, items: Items)?
+    private var wanted = false
     private var generation = 0
     private var original: Items?
     private var lastChange: Int?
@@ -352,12 +363,13 @@ final class Clipboard {
     /// At the press, so the paste needn't wait for a slow clipboard.
     func prepare() {
         let change = board.changeCount
+        wanted = true
         guard prepared?.change != change else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let items = Clipboard.read(NSPasteboard.general)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if self.board.changeCount == change { self.prepared = (change, items) }
+                    if self.wanted, self.board.changeCount == change { self.prepared = (change, items) }
                 }
             }
         }
@@ -374,6 +386,12 @@ final class Clipboard {
         if lastChange != previousChange { original = previous }
         lastChange = board.changeCount
         return generation
+    }
+
+    /// The take gave nothing to paste: a copied image needn't stay in memory.
+    func forget() {
+        prepared = nil
+        wanted = false
     }
 
     func restore(_ generation: Int) {
