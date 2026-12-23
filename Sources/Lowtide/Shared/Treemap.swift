@@ -11,22 +11,26 @@ struct SpaceMap<Menu: View>: View {
     /// Under the map while nothing is pointed at.
     var caption: String
     var key: MapKey?
+    /// Sizes still coming in: a tile that changes places dissolves into the
+    /// new one instead of crossing the others.
+    var counting = false
     var onTap: (MapTile, UnitPoint) -> Void
     @ViewBuilder var menu: (MapTile) -> Menu
     @State private var pointer = MapPointer()
 
-    init(_ groups: [MapGroup], caption: String, key: MapKey? = nil, onTap: @escaping (MapTile, UnitPoint) -> Void,
+    init(_ groups: [MapGroup], caption: String, key: MapKey? = nil, counting: Bool = false, onTap: @escaping (MapTile, UnitPoint) -> Void,
          @ViewBuilder menu: @escaping (MapTile) -> Menu) {
         self.groups = groups
         self.caption = caption
         self.key = key
+        self.counting = counting
         self.onTap = onTap
         self.menu = menu
     }
 
-    init(_ tiles: [MapTile], caption: String, key: MapKey? = nil, onTap: @escaping (MapTile, UnitPoint) -> Void,
+    init(_ tiles: [MapTile], caption: String, key: MapKey? = nil, counting: Bool = false, onTap: @escaping (MapTile, UnitPoint) -> Void,
          @ViewBuilder menu: @escaping (MapTile) -> Menu) {
-        self.init([MapGroup(id: "all", tiles: tiles)], caption: caption, key: key, onTap: onTap, menu: menu)
+        self.init([MapGroup(id: "all", tiles: tiles)], caption: caption, key: key, counting: counting, onTap: onTap, menu: menu)
     }
 
     var body: some View {
@@ -58,7 +62,7 @@ struct SpaceMap<Menu: View>: View {
     private static var heading: CGFloat { 18 }
 
     private struct Placed {
-        struct Item: Identifiable { let tile: MapTile; let rect: CGRect; var id: String { tile.id } }
+        struct Item: Identifiable { let tile: MapTile; let rect: CGRect; let id: String }
         struct Title: Identifiable { let group: MapGroup; let rect: CGRect; var id: String { group.id } }
         var tiles: [Item] = []
         var titles: [Title] = []
@@ -73,8 +77,9 @@ struct SpaceMap<Menu: View>: View {
                 out.titles.append(.init(group: group, rect: box))
                 inner = CGRect(x: box.minX, y: box.minY + Self.heading, width: box.width, height: box.height - Self.heading)
             }
-            for (tile, rect) in zip(group.tiles, TreemapLayout.rects(group.tiles.map(\.weight), in: inner)) where !rect.isNull {
-                out.tiles.append(.init(tile: tile, rect: rect.insetBy(dx: min(1.5, rect.width / 4), dy: min(1.5, rect.height / 4))))
+            for (rank, (tile, rect)) in zip(group.tiles, TreemapLayout.rects(group.tiles.map(\.weight), in: inner)).enumerated() where !rect.isNull {
+                out.tiles.append(.init(tile: tile, rect: rect.insetBy(dx: min(1.5, rect.width / 4), dy: min(1.5, rect.height / 4)),
+                                       id: counting ? "\(rank) \(tile.id)" : tile.id))
             }
         }
         return out

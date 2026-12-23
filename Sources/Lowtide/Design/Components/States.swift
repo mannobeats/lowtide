@@ -67,7 +67,6 @@ struct SkeletonRows: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var count = 6
     var rowHeight: CGFloat = 48
-    @State private var passing = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,17 +88,59 @@ struct SkeletonRows: View {
         .foregroundStyle(palette.fill.color)
         .overlay {
             if !reduceMotion {
-                GeometryReader { geo in
-                    LinearGradient(colors: [.clear, palette.ink.opacity(0.05).color, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: geo.size.width * 0.5)
-                        .offset(x: passing ? geo.size.width : -geo.size.width * 0.5)
-                }
-                .clipped()
+                Shimmer(color: palette.ink.opacity(0.05)).allowsHitTesting(false)
             }
         }
-        .onAppear { withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) { passing = true } }
         .accessibilityElement()
         .accessibilityLabel("Loading")
+    }
+}
+
+/// The light passing over a skeleton. The window server moves it: driven by
+/// SwiftUI it cost a quarter of a core, even under other windows.
+private struct Shimmer: NSViewRepresentable {
+    let color: ColorValue
+
+    func makeNSView(context: Context) -> ShimmerView { ShimmerView() }
+    func updateNSView(_ view: ShimmerView, context: Context) {
+        let clear = color.opacity(0).nsColor.cgColor
+        view.light.colors = [clear, color.nsColor.cgColor, clear]
+    }
+
+    final class ShimmerView: NSView {
+        let light = CAGradientLayer()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            light.startPoint = CGPoint(x: 0, y: 0.5)
+            light.endPoint = CGPoint(x: 1, y: 0.5)
+            layer?.addSublayer(light)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            let width = bounds.width / 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            light.frame = CGRect(x: -width, y: 0, width: width, height: bounds.height)
+            CATransaction.commit()
+            let pass = CABasicAnimation(keyPath: "transform.translation.x")
+            pass.fromValue = 0
+            pass.toValue = bounds.width + width
+            pass.duration = 1.5
+            pass.repeatCount = .infinity
+            pass.isRemovedOnCompletion = false
+            light.add(pass, forKey: "pass")
+        }
     }
 }
 

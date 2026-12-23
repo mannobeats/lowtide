@@ -211,7 +211,8 @@ struct SpaceLensPage: View {
             if waiting {
                 SpaceMapSkeleton().padding(.bottom, 28).transition(.opacity)
             } else {
-                SpaceMap(tiles, caption: store.measuring ? "Counting" : "Click to go in, ⌘-click to pick") { tile, point in
+                SpaceMap(tiles, caption: store.measuring ? "Counting" : "Click to go in, ⌘-click to pick",
+                         counting: store.measuring) { tile, point in
                     guard let entry = bySize.first(where: { $0.path == tile.id }) else { return }
                     touched = entry.path
                     if entry.opens, !NSEvent.modifierFlags.contains(.command) {

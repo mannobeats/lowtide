@@ -66,8 +66,6 @@ private struct PrivacyBlur: ViewModifier {
 extension View {
     /// Blurs content that is personal as a whole while Privacy Mode is on.
     func privacyBlur() -> some View { modifier(PrivacyBlur()) }
-    /// The same, for a view that already read the environment's value.
-    func privacyBlur(_ on: Bool) -> some View { privacyBlur() }
 }
 
 /// A hostname, address or name, hidden as a whole in Privacy Mode.
