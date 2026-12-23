@@ -39,7 +39,6 @@ final class HomeModel {
     private(set) var tide: Tide?
     /// The last few minutes of processor load, for its line.
     private(set) var cpu: [Double] = []
-    private var started = false
     private let launched = Date()
 
     /// The list appears once, whole, instead of row by row as each source
@@ -50,13 +49,11 @@ final class HomeModel {
         return (network && protection) || Date().timeIntervalSince(launched) > 8
     }
 
+    /// Keeps the free space current while Home is open.
     func start() async {
-        refreshDisk()
-        guard !started else { return }
-        started = true
         while !Task.isCancelled {
+            await refreshDisk()
             try? await Task.sleep(for: .seconds(30))
-            refreshDisk()
         }
     }
 
@@ -79,9 +76,10 @@ final class HomeModel {
         }
     }
 
-    private func refreshDisk() {
-        let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
-        disk = (values?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(values?.volumeTotalCapacity ?? 0))
+    private func refreshDisk() async {
+        // Asking what macOS could purge takes a while: never on the main thread.
+        guard let now = await Task.detached(operation: { DiskSize.volume(at: "/") }).value else { return }
+        disk = (now.available, now.total)
     }
 
     var diskLow: Bool { disk.total > 0 && Double(disk.free) / Double(disk.total) < 0.1 }
