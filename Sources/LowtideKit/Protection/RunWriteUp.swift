@@ -214,4 +214,25 @@ public enum RunWriteUp {
         run.findings = findings(run, rootAlive: rootAlive, home: home)
         run.verdict = run.findings.map(\.severity).max() ?? .info
     }
+
+    /// Judges a saved receipt by today's rules, so one written by an older
+    /// version doesn't keep a warning Lowtide no longer gives.
+    public static func rejudge(_ run: inout Run, home: String) {
+        // Receipts from before findings named their rule stay as they are.
+        guard !run.findings.isEmpty, run.findings.allSatisfy({ $0.rule != nil }) else { return }
+        run.procs.notable = run.procs.notable.compactMap { child in
+            guard let rule = child.rule, rule != "process" else { return child }
+            let args = child.command.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            guard let (severity, rule, reason) = RunRules.notable(child.name, args) else { return nil }
+            var child = child
+            (child.severity, child.rule, child.reason) = (severity, rule, reason)
+            return child
+        }
+        // Places are judged again too: what counts as a credential changed.
+        for index in run.files.places.indices where run.files.places[index].place == .sensitive {
+            run.files.places[index].paths.removeAll { RunRules.place(of: $0, home: home, cwd: nil) == nil }
+        }
+        run.files.places.removeAll { $0.place == .sensitive && $0.paths.isEmpty }
+        judge(&run, rootAlive: run.findings.contains { $0.rule == "background" }, home: home)
+    }
 }

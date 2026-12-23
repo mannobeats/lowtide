@@ -391,8 +391,9 @@ public enum SecretDetector {
     /// Lines as Rust's `str::lines` reads them: split on `\n`, a trailing
     /// `\r` dropped, no empty last line.
     static func lines(_ text: String) -> [String] {
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
-            line.hasSuffix("\r") ? String(line.dropLast()) : String(line)
+        // By bytes: Swift reads `\r\n` as one character, which never equals `\n`.
+        var lines = text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { line in
+            String(Substring(line.last == UInt8(ascii: "\r") ? line.dropLast() : line))
         }
         if lines.last == "" { lines.removeLast() }
         return lines

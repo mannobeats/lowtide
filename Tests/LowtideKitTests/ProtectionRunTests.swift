@@ -78,7 +78,6 @@ private func argv(_ line: String) -> [String] { line.split(separator: " ").map(S
         let place = { (path: String) in RunRules.place(of: path, home: home, cwd: cwd) }
         #expect(place("/Users/a/.ssh/authorized_keys") == .sensitive)
         #expect(place("/Users/a/.aws/credentials") == .sensitive)
-        #expect(place("/Users/a/Library/Keychains/login.keychain-db") == .sensitive)
         #expect(place("/Users/a/.zshrc") == .persistence)
         #expect(place("/Users/a/Library/LaunchAgents/com.x.plist") == .persistence)
         #expect(place("/Library/LaunchDaemons/com.x.plist") == .persistence)

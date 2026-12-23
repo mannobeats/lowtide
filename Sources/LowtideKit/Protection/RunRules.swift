@@ -66,6 +66,17 @@ public enum RunRules {
         return found == .script ? nil : found
     }
 
+    /// Whether a process with this command name could be an installer at all:
+    /// everything else never has its arguments read.
+    static func mayInstall(_ comm: String) -> Bool {
+        let name = comm.lowercased()
+        return tools.contains(name) || ["node", "ruby", "bash", "sh", "zsh", "corepack"].contains(name)
+            || ["npm", "pnpm", "yarn", "python", "pip", "brew", "bun"].contains { name.hasPrefix($0) }
+    }
+
+    /// Runtimes whose processes give themselves another title.
+    static func renames(_ comm: String) -> Bool { comm == "node" || comm.hasPrefix("npm") || comm == "bun" }
+
     /// `curl -fsSL https://x | sh`, `wget -qO- … | bash`.
     static func pipesIntoShell(_ line: String) -> Bool {
         guard line.contains("curl ") || line.contains("wget ") else { return false }
@@ -98,7 +109,7 @@ public enum RunRules {
 
     static let sensitive = [
         ".ssh/", ".aws/", ".gnupg/", ".kube/", ".docker/config.json", ".npmrc", ".netrc",
-        ".git-credentials", ".config/gh/", ".pypirc", "Library/Keychains/",
+        ".git-credentials", ".config/gh/", ".pypirc",
     ]
     static let persistence = [
         "Library/LaunchAgents/", ".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile",
@@ -162,19 +173,74 @@ public enum RunRules {
 
     // MARK: Processes
 
+    /// The short flags (`-dr` → `d`, `r`) before the first plain word.
+    static func flags(_ args: ArraySlice<String>) -> Set<Character> {
+        Set(args.prefix { $0.hasPrefix("-") && $0 != "-" }.filter { !$0.hasPrefix("--") }.joined().filter { $0 != "-" })
+    }
+
+    /// `xattr` that takes the quarantine flag off: `-d com.apple.quarantine`
+    /// or `-c` (clear everything), with any other flags. Reading it (`-p`),
+    /// listing and writing it (Homebrew quarantines what it downloads) don't.
+    static func clearsQuarantine(_ args: [String]) -> Bool {
+        guard let start = args.firstIndex(where: { tool($0) == "xattr" }) else { return false }
+        let rest = args[(start + 1)...]
+        let flags = flags(rest)
+        if !flags.isDisjoint(with: "pwlh") { return false }
+        if flags.contains("c") { return true }
+        return flags.contains("d") && rest.first { !$0.hasPrefix("-") } == "com.apple.quarantine"
+    }
+
+    /// `launchctl` verbs that set something to run again; `list`, `print`
+    /// and stopping things are not.
+    static let registering: Set<String> = ["load", "bootstrap", "submit", "enable", "kickstart", "start"]
+
+    /// `security` commands that change nothing and show no password.
+    static func readsKeychainOnly(_ args: [String]) -> Bool {
+        let words = args.dropFirst()
+        if words.isEmpty || words.first == "-h" || words.first == "help" { return true }
+        guard let verb = words.first(where: { !$0.hasPrefix("-") }) else { return false }
+        switch verb {
+        case "find-certificate", "find-identity", "verify-cert", "cms", "error", "dump-trust-settings", "show-keychain-info",
+             "smartcards", "list-smartcards", "policy-verify": return true
+        // Printing the search list, not setting it.
+        case "list-keychains", "default-keychain", "login-keychain": return !words.contains("-s")
+        default: return false
+        }
+    }
+
+    /// Homebrew asking whether an app is open before it replaces it: this
+    /// script and nothing more.
+    static let brewRunningCheck = "'usestrict';ObjC.import('stdlib')functionrun(argv){try{varapp=Application(argv[0])"
+        + "if(app.running()){$.exit(0)}}catch(err){}$.exit(1)}"
+
+    static func asksIfRunning(_ line: String) -> Bool {
+        guard let start = line.range(of: "-e "), let end = line.lastIndex(of: "}") else { return false }
+        // What follows is one word: the app's bundle id.
+        guard line[line.index(after: end)...].split(whereSeparator: \.isWhitespace).count <= 1 else { return false }
+        return line[start.upperBound...end].filter { !$0.isWhitespace } == brewRunningCheck
+    }
+
+    /// Homebrew fetching its own bottles, casks and taps: that is the
+    /// install itself, not something extra.
+    static func brewDownload(_ line: String) -> Bool {
+        line.contains("--user-agent Homebrew/") || line.contains("/Library/Caches/Homebrew/")
+            || (line.contains("--dump-header ") && line.contains("/Library/Taps/"))
+    }
+
     /// A child process that deserves a line in the receipt: how serious, the
-    /// rule's id (the UI explains each one) and why, in words.
+    /// rule's id (the UI explains each one) and why, in words. Only forms
+    /// that change something or could send it out count.
     public static func notable(_ comm: String, _ args: [String]) -> (Severity, String, String)? {
         let line = args.joined(separator: " ")
         switch comm {
-        case "security": return (.alert, "keychain", "read or changed the keychain")
-        case "osascript": return (.alert, "applescript", "ran AppleScript")
-        case "launchctl": return (.alert, "service", "registered a background service")
-        case "crontab": return (.alert, "cron", "changed scheduled jobs")
+        case "security": return readsKeychainOnly(args) ? nil : (.alert, "keychain", "read or changed the keychain")
+        case "osascript": return asksIfRunning(line) ? nil : (.alert, "applescript", "ran AppleScript")
+        case "launchctl":
+            return args.dropFirst().first.map(registering.contains) == true ? (.alert, "service", "registered a background service") : nil
+        case "crontab": return args.contains("-l") ? nil : (.alert, "cron", "changed scheduled jobs")
         case "nc", "ncat", "socat", "telnet": return (.alert, "socket", "opened a raw network socket")
-        case "xattr" where line.contains("quarantine") || line.contains(" -c") || line.contains(" -cr"):
-            return (.alert, "quarantine", "removed Gatekeeper's quarantine flag")
-        case "curl", "wget": return (.notice, "download", "downloaded something")
+        case "xattr": return clearsQuarantine(args) ? (.alert, "quarantine", "removed Gatekeeper's quarantine flag") : nil
+        case "curl", "wget": return brewDownload(line) ? nil : (.notice, "download", "downloaded something")
         case "base64" where line.contains(" -d") || line.contains("--decode"):
             return (.notice, "decode", "decoded hidden data")
         case "ssh", "scp", "sftp": return (.notice, "ssh", "opened an SSH connection")
