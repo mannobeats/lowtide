@@ -484,7 +484,7 @@ struct SkipPasswordLink: View {
     var body: some View {
         Group {
             if state == .off || state == .approval {
-                Button(state == .approval ? "Allow in Login Items" : "Stop asking") {
+                Button(state == .approval ? "Allow in Login Items" : "Never ask") {
                     state = (try? PrivilegedHelper.enable()) ?? PrivilegedHelper.state
                 }
                 .buttonStyle(.plain)

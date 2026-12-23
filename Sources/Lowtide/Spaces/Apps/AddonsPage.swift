@@ -194,12 +194,14 @@ private struct KindList: View {
                     EmptyState("No \(kind.label.lowercased())", symbol: kind.symbol).frame(minHeight: 260)
                 }
                 ForEach(groups, id: \.source) { group in
-                    HStack {
+                    // Widgets and Safari extensions name their app in the row.
+                    if group.list.contains(where: \.removable) { HStack {
                         Text(group.source.masked).font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color).lineLimit(1)
                         Text("\(group.list.count)").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
                         Spacer()
                     }
                     .padding(.horizontal, Space.lg).padding(.top, Space.md).frame(height: 40)
+                    }
                     ForEach(group.list) { addon in row(addon, order: order) }
                 }
             }

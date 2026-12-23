@@ -149,7 +149,8 @@ struct UninstallSheet: View {
     private var footer: some View {
         HStack(spacing: Space.sm) {
             if plan.needsAdmin, PrivilegedHelper.state != .on {
-                Image(systemName: "lock.fill").font(.system(size: 10)).help("macOS asks for your password once")
+                Image(systemName: "lock.fill").font(.system(size: 9))
+                Text("Needs your password")
                 SkipPasswordLink()
             } else {
                 Text("Goes to the Trash")

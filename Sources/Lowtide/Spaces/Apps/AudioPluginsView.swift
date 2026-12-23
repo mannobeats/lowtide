@@ -176,9 +176,13 @@ struct AudioPluginsView: View {
                             onCheck: { checks.toggle(plugin.id, in: order) }, onSelect: { withAnimation(Motion.base) { selectedID = plugin.id } }) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(plugin.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(plugin.vendor ?? "Unknown vendor").font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
-                    FormatChips(plugin: plugin).fixedSize().layoutPriority(1)
+                // The maker always; the formats where there's room.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        maker(plugin).fixedSize()
+                        FormatChips(plugin: plugin).fixedSize()
+                    }
+                    maker(plugin)
                 }
             }
             Spacer(minLength: Space.xs)
@@ -200,6 +204,10 @@ struct AudioPluginsView: View {
             Divider()
             Button(targets.count > 1 ? "Remove \(targets.count) Plug-ins…" : "Remove…", role: .destructive) { ask(targets) }
         }
+    }
+
+    private func maker(_ plugin: PluginProduct) -> some View {
+        Text(plugin.vendor ?? plugin.formatNames.joined(separator: ", ")).font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
     }
 
     private func ask(_ ids: [String]) {

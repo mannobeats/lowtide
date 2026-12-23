@@ -216,7 +216,7 @@ final class CleanupStore {
                 for id in touched { if let parts = sums[id] { items[id]?.bytes = parts.values.reduce(0, +) } }
             }
             for id in touched {
-                if sums[id] != nil || left[id] == 0 { unsized.remove(id) }
+                if left[id] == 0 { unsized.remove(id) }
                 // Nothing to reclaim: drop it from the plan.
                 if left[id] == 0, items[id]?.bytes == 0 { checks.ids.remove(id) }
             }

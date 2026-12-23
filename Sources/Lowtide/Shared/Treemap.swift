@@ -206,7 +206,7 @@ private struct MapTileView: View {
         Button(action: action) {
             shape
                 .fill(LinearGradient(colors: [light.opacity(strength * 1.2).color, light.opacity(strength * 0.8).color], startPoint: .top, endPoint: .bottom))
-                .overlay { if !tile.inside.isEmpty, size.width > 60, size.height > 60 { inside(light) } }
+                .overlay { if !tile.inside.isEmpty, size.width > 60, size.height > 84 { inside(light) } }
                 .overlay(alignment: .topLeading) { label }
                 .overlay { if tile.live, !reduceMotion { Breath(shape: shape, light: light) } }
                 .overlay {
@@ -317,7 +317,7 @@ private struct MapTileView: View {
 
     /// What's inside a folder, as tiles in the tile, under its own name.
     private func inside(_ light: ColorValue) -> some View {
-        let top: CGFloat = size.height > 100 ? 40 : 4
+        let top: CGFloat = 40
         let hidden = AppModel.shared.privacy
         return Canvas { context, canvas in
             let box = CGRect(x: 4, y: top, width: canvas.width - 8, height: canvas.height - top - 4)
@@ -330,7 +330,7 @@ private struct MapTileView: View {
                 guard rect.width > 2, rect.height > 2 else { continue }
                 let path = Path(roundedRect: rect, cornerRadius: min(Radius.sm, rect.width / 3, rect.height / 3), style: .continuous)
                 context.fill(path, with: .color(light.opacity(part.isDir ? 0.17 : 0.09).color))
-                guard top > 4, !hidden, rect.width > 58, rect.height > 20 else { continue }
+                guard !hidden, rect.width > 58, rect.height > 20 else { continue }
                 var clipped = context
                 clipped.clip(to: Path(rect.insetBy(dx: 5, dy: 0)))
                 clipped.draw(Text(part.name).font(.ui(.xxs)).foregroundStyle(palette.ink2.color), at: CGPoint(x: rect.minX + 6, y: rect.minY + 4), anchor: .topLeading)

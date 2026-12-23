@@ -92,6 +92,10 @@ struct InstalledPage: View {
         .onAppear {
             model.scanIfNeeded()
             if let name = AppsLaunchView.select { selectedID = model.apps.first { $0.name == name }?.id }
+            if !AppsLaunchView.check.isEmpty {
+                checks.only(model.apps.filter { AppsLaunchView.check.contains($0.name) }.map(\.id))
+                if AppsLaunchView.uninstalls { askUninstall(Array(checks.ids)) }
+            }
         }
         .onChange(of: model.apps.map(\.id)) { _, ids in
             checks.keep(Set(ids))
@@ -118,12 +122,9 @@ struct InstalledPage: View {
         let title = apps.isEmpty ? "Looking through your apps"
             : model.totalBytes == 0 ? LowtideFormat.count(apps.count, "app")
             : "\(LowtideFormat.count(apps.count, "app")) use \(LowtideFormat.bytes(model.totalBytes))"
-        let facts = [
-            pending > 0 ? "\(LowtideFormat.count(pending, "update")) waiting" : nil,
-            model.unused.isEmpty ? nil : "\(model.unused.count) not opened in 3 months, \(LowtideFormat.bytes(model.unusedBytes))",
-        ].compactMap(\.self)
+        let facts = model.unused.isEmpty ? nil : "\(model.unused.count) not opened in 3 months, \(LowtideFormat.bytes(model.unusedBytes))"
         return HStack(alignment: .top) {
-            PageHero(title, detail: facts.isEmpty ? nil : facts.joined(separator: " · "), art: "apps") {
+            PageHero(title, detail: facts, art: "apps") {
                 if pending > 0 {
                     Button("Review \(LowtideFormat.count(pending, "update"))") {
                         updates.view = .apps
@@ -259,7 +260,7 @@ struct InstalledPage: View {
                     if let update {
                         Text("Update to \(update.available)").foregroundStyle(palette.warn.color)
                     } else {
-                        Text([appsLastOpened(app), app.source.label].compactMap(\.self).joined(separator: " · "))
+                        Text(appsLastOpened(app) ?? app.source.label)
                     }
                 }
                 .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)

@@ -19,6 +19,9 @@ final class LeftoversStore {
     var checks = Checks<String>()
     var selectedID: String?
     private var maps: [String: FootprintModel] = [:]
+    private var wantsSizes = false
+    /// The current list has been measured, or is being.
+    private var sized = false
 
     static let prompt = "Lowtide needs your password to move files a deleted app installed to the Trash."
 
@@ -49,8 +52,15 @@ final class LeftoversStore {
         scanPermissions(loginItems: loginItems || gone?.loginItemsRead != nil)
     }
 
+    /// The page is up: a new scan when the last is old, and the sizes the
+    /// launch's scan left out.
     func startIfStale() {
-        if scanned.map({ Date().timeIntervalSince($0) > 300 }) ?? true { refresh() }
+        wantsSizes = true
+        if scanned.map({ Date().timeIntervalSince($0) > 300 }) ?? true {
+            refresh()
+        } else if !scanning, !sized {
+            Task { await measure(fresh: 24 * 3600, nil) }
+        }
     }
 
     /// `measured`: sizes too. Nobody reads them at launch.
@@ -68,8 +78,9 @@ final class LeftoversStore {
             checks.ids.formIntersection(Set(found.leftovers.map(\.id)))
             if let id = selectedID, !found.leftovers.contains(where: { $0.id == id }) { selectedID = nil }
             scanned = Date()
+            sized = false
             updateBadge()
-            if measured { await measure(fresh: quiet ? 24 * 3600 : 0, job) }
+            if measured || wantsSizes { await measure(fresh: quiet ? 24 * 3600 : 0, job) }
         }
         if quiet {
             Task { await work(nil) }
@@ -81,6 +92,7 @@ final class LeftoversStore {
     /// Containers are measured only when opened: reading inside one makes
     /// macOS ask for access to other apps' data.
     private func measure(fresh: TimeInterval, _ job: Jobs.Job?) async {
+        sized = true
         let paths = leftovers.flatMap { leftover in LeftoverScanner.measurable(leftover).map { (leftover.id, $0) } }
         var sums: [String: [Int: Int64]] = [:]
         var left = Dictionary(paths.map { ($0.0, 1) }, uniquingKeysWith: +)

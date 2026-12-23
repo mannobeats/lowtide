@@ -298,7 +298,7 @@ private struct PlaceGroup<Extra: View>: View {
                 }
                 Spacer(minLength: Space.sm)
                 if scanning { ProgressView().controlSize(.mini) }
-                Text(LowtideFormat.bytes(items.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }))
+                Text(items.isEmpty ? "" : LowtideFormat.bytes(items.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }))
                     .font(.mono(.xs)).foregroundStyle(palette.ink2.color).contentTransition(.numericText())
             }
             .monospacedDigit()

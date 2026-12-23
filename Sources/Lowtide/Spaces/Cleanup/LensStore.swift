@@ -29,8 +29,21 @@ final class LensStore {
         AppModel.shared.show(.spaceLens)
     }
 
+    /// The page came up: lists the folder, or takes a count up where it stopped.
     func start() {
-        if entries == nil, task == nil { load() }
+        if entries == nil, task == nil {
+            load()
+        } else if let entries, !measuring, !growing.isEmpty {
+            measuring = true
+            task = Task { [self] in await measure(path, entries, FolderScan.measurable(entries).filter(growing.contains), fresh: 24 * 3600) }
+        }
+    }
+
+    /// Nobody is looking: a walk of the whole home can wait.
+    func pause() {
+        guard measuring, entries != nil else { return }
+        task?.cancel()
+        measuring = false
     }
 
     func open(_ next: String) {
@@ -92,18 +105,22 @@ final class LensStore {
             case .success(let listed):
                 entries = listed
                 let folders = FolderScan.measurable(listed)
-                let index = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($1.path, $0) })
                 growing = Set(folders)
-                for await batch in Sizes.stream(folders.map { Sizes.Wanted($0) }, fresh: fresh, parts: true, every: .milliseconds(280)) {
-                    guard !Task.isCancelled else { return }
-                    apply(batch, folders, index)
-                }
-                guard !Task.isCancelled else { return }
-                growing = []
-                measuring = false
-                remember(path)
+                await measure(path, listed, folders, fresh: fresh)
             }
         }
+    }
+
+    private func measure(_ path: String, _ listed: [FolderEntry], _ folders: [String], fresh: TimeInterval) async {
+        let index = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($1.path, $0) })
+        for await batch in Sizes.stream(folders.map { Sizes.Wanted($0) }, fresh: fresh, parts: true, every: .milliseconds(280)) {
+            guard !Task.isCancelled else { return }
+            apply(batch, folders, index)
+        }
+        guard !Task.isCancelled else { return }
+        growing = []
+        measuring = false
+        remember(path)
     }
 
     private func apply(_ batch: [DiskSize.Report], _ folders: [String], _ index: [String: Int]) {

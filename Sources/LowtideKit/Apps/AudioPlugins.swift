@@ -115,7 +115,25 @@ public enum AudioPlugins {
             product.formats.append(item.format)
             products[id] = product
         }
-        return products.values.sorted { $0.id < $1.id }
+        // `Izotope` read from an id is `iZotope`, as its Audio Units say.
+        var spellings: [String: String] = [:]
+        for vendor in found.compactMap(\.vendor) {
+            let key = AppBundles.alnum(vendor)
+            spellings[key] = spellings[key].map { better($0, vendor) } ?? vendor
+        }
+        return products.values.map { product in
+            var product = product
+            product.vendor = product.vendor.map { spellings[AppBundles.alnum($0)] ?? $0 }
+            return product
+        }
+        .sorted { $0.id < $1.id }
+    }
+
+    /// The spelling a person chose over one made from an id: it has spaces
+    /// or capitals past the first letter.
+    private static func better(_ a: String, _ b: String) -> String {
+        func care(_ name: String) -> Int { name.dropFirst().count { $0.isUppercase || $0 == " " } }
+        return (care(a), b) >= (care(b), a) ? a : b
     }
 
     /// Every plug-in product on the Mac, not yet measured.

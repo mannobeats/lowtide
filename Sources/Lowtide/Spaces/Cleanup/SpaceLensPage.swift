@@ -38,9 +38,14 @@ struct SpaceLensPage: View {
                 } else if store.entries != nil, all.isEmpty {
                     EmptyState("Empty folder", symbol: "folder").frame(minHeight: 360)
                 } else {
-                    map(bySize, all: all, total: total)
+                    map(sorted(all, by: .size), total: total)
                     if !visible.isEmpty {
                         list(visible: visible, all: all, max: bySize.first?.bytes ?? 0, order: order)
+                    }
+                    let hidden = all.filter(\.hidden)
+                    if !showHidden, !hidden.isEmpty {
+                        Button("Show \(hidden.count) hidden · \(LowtideFormat.bytes(hidden.compactMap(\.bytes).reduce(0, +)))") { showHidden = true }
+                            .buttonStyle(.lowtide(.quiet)).frame(maxWidth: .infinity)
                     }
                     if visible.count > limit {
                         Button("Show \(min(200, visible.count - limit)) more of \(visible.count - limit)") { limit += 200 }
@@ -70,6 +75,7 @@ struct SpaceLensPage: View {
         .confirmation($confirm)
         .onChange(of: store.path) { limit = 200; touched = nil }
         .task { store.start() }
+        .onDisappear { store.pause() }
     }
 
     // MARK: - Where
@@ -101,22 +107,17 @@ struct SpaceLensPage: View {
         let tracked = settings.tracked.contains(store.path)
         return HStack(alignment: .center, spacing: Space.md) {
             VStack(alignment: .leading, spacing: 4) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        ForEach(crumbs, id: \.self) { crumb in
-                            let last = crumb == crumbs.last
-                            Crumb(text: label(crumb), last: last, personal: crumb != home && crumb != "/") { open(crumb) }
-                            if !last { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.ink4.color) }
-                        }
-                    }
+                // A deep path keeps its end in view.
+                ViewThatFits(in: .horizontal) {
+                    trail(crumbs)
+                    ScrollView(.horizontal, showsIndicators: false) { trail(crumbs) }.defaultScrollAnchor(.trailing)
                 }
-                .defaultScrollAnchor(.trailing)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .accessibilityLabel("Folder path")
                 Text(store.entries == nil ? "Reading" : "\(LowtideFormat.bytes(total))\(store.measuring ? " so far" : "") in \(LowtideFormat.count(count, "item"))")
                     .font(.ui(.sm)).monospacedDigit().foregroundStyle(palette.ink3.color).contentTransition(.numericText())
                     .animation(Motion.base, value: total)
             }
+            Spacer(minLength: 0)
             HStack(spacing: 2) {
                 if store.path != "/" {
                     IconButton("arrow.up", help: "Enclosing folder (⌘↑)") { open(CleanupFS.parent(store.path)) }
@@ -134,6 +135,17 @@ struct SpaceLensPage: View {
         }
     }
 
+    private func trail(_ crumbs: [String]) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            ForEach(crumbs, id: \.self) { crumb in
+                let last = crumb == crumbs.last
+                Crumb(text: label(crumb), last: last, personal: crumb != home && crumb != "/") { open(crumb) }
+                if !last { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(palette.ink4.color) }
+            }
+        }
+        .fixedSize()
+    }
+
     private struct Crumb: View {
         @Environment(\.palette) private var palette
         @State private var hovering = false
@@ -149,7 +161,8 @@ struct SpaceLensPage: View {
                 if personal { label.privacyBlur() } else { label }
             }
             .buttonStyle(.plain)
-            .disabled(last)
+            // Where you are isn't a link, but it isn't dimmed either.
+            .allowsHitTesting(!last)
             .onHover { hovering = $0 }
             .animation(Motion.fast, value: hovering)
         }
@@ -176,7 +189,7 @@ struct SpaceLensPage: View {
 
     // MARK: - Map
 
-    private func map(_ bySize: [FolderEntry], all: [FolderEntry], total: Int64) -> some View {
+    private func map(_ bySize: [FolderEntry], total: Int64) -> some View {
         let sized = bySize.filter { ($0.bytes ?? 0) > 0 }
         let whole = Double(max(total, 1))
         let shown = sized.prefix(70).filter { Double($0.bytes ?? 0) / whole > 0.0008 }
@@ -193,23 +206,19 @@ struct SpaceLensPage: View {
             let bytes = rest.compactMap(\.bytes).reduce(0, +)
             tiles.append(MapTile(id: "rest", name: "+\(rest.count)", bytes: bytes, weight: Double(bytes), look: .rest, note: "\(rest.count) small ones"))
         }
-        let hidden = showHidden ? [] : all.filter(\.hidden)
-        let hiddenBytes = hidden.compactMap(\.bytes).reduce(0, +)
-        if hiddenBytes > 0 {
-            tiles.append(MapTile(id: "hidden", name: "\(hidden.count) hidden", bytes: hiddenBytes, weight: Double(hiddenBytes), look: .rest, note: "Click to show"))
-        }
         let waiting = tiles.isEmpty && (store.measuring || store.entries == nil)
         return ZStack {
             if waiting {
                 SpaceMapSkeleton().padding(.bottom, 28).transition(.opacity)
             } else {
                 SpaceMap(tiles, caption: store.measuring ? "Counting" : "Click to go in, ⌘-click to pick") { tile, point in
-                    if tile.id == "hidden" { return withAnimation(Motion.slow) { showHidden = true } }
                     guard let entry = bySize.first(where: { $0.path == tile.id }) else { return }
                     touched = entry.path
                     if entry.opens, !NSEvent.modifierFlags.contains(.command) {
                         open(entry.path, from: point)
                     } else {
+                        // Picked on the map, so it has to be in the list too.
+                        if entry.hidden { showHidden = true }
                         store.checks.toggle(entry.path, in: bySize.map(\.path), shift: false)
                     }
                 } menu: { tile in

@@ -498,6 +498,17 @@ final class AppsScratch {
 }
 
 @Suite struct AppsPluginTests {
+    /// One maker, however its formats spell it.
+    @Test func spellsAMakerOneWay() {
+        func found(_ stem: String, _ vendor: String, _ format: String) -> AudioPlugins.Found {
+            AudioPlugins.Found(stem: stem, format: PluginFormat(format: format, path: "/x/\(stem).\(format)", user: false, bundleID: nil, version: nil), vendor: vendor)
+        }
+        let products = AudioPlugins.group([found("Ozone", "iZotope", "AU"), found("Ozone", "Izotope", "VST3"), found("RX", "Izotope", "AAX"),
+                                           found("Pro-Q", "Fabfilter", "VST3"), found("Pro-L", "FabFilter", "AU")])
+        #expect(Set(products.compactMap(\.vendor)) == ["iZotope", "FabFilter"])
+        #expect(products.count == 4)
+    }
+
     @Test func takesTheVendorFromReverseDNSOnly() {
         #expect(AudioPlugins.vendorFromID("com.arturia.Pigments") == "Arturia")
         #expect(AudioPlugins.vendorFromID("jp.co.roland.zenology") == "Roland")

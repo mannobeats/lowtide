@@ -68,7 +68,7 @@ private struct LeftoverFiles<Tabs: View>: View {
                 EmptyState("Nothing left behind", art: "cleanup", message: "Everything in your Library belongs to an app that’s here.").hairline(.top)
             } else {
                 SplitList(query: $query, searchPrompt: "Search leftovers",
-                          selectAll: visible.isEmpty ? nil : (store.checks.state(of: order), "\(visible.count) · \(LowtideFormat.bytes(bytes(visible)))",
+                          selectAll: visible.isEmpty ? nil : (store.checks.state(of: order), LowtideFormat.count(visible.count, "app") + (bytes(visible) > 0 ? " · \(LowtideFormat.bytes(bytes(visible)))" : ""),
                                                               { store.checks.set(order, on: store.checks.state(of: order) != .on) })) {
                     Segmented($sort, [(.size, "Largest"), (.recent, "Recent"), (.name, "Name")])
                 } list: {
@@ -98,7 +98,7 @@ private struct LeftoverFiles<Tabs: View>: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !chosen.isEmpty {
-                SelectionBar(count: chosen.count, noun: "leftover", status: LowtideFormat.bytes(bytes(chosen)), clear: { store.checks.clear() }) {
+                SelectionBar(count: chosen.count, noun: "app", status: LowtideFormat.bytes(bytes(chosen)), clear: { store.checks.clear() }) {
                     Button("Move to Trash") { confirm = request(chosen) }.buttonStyle(.lowtide(.destructive, size: .small))
                 }
                 .padding(Space.sm)
@@ -224,8 +224,8 @@ private struct LeftoverPermissionsView<Tabs: View>: View {
     var body: some View {
         let apps = store.gone?.apps ?? []
         let broken = apps.flatMap(\.startup).count
-        let description = store.gone == nil ? "Reading permissions and start-up items"
-            : apps.isEmpty ? "Nothing left behind"
+        let description: String? = store.gone == nil ? "Reading permissions and start-up items"
+            : apps.isEmpty ? (store.gone?.grantsReadable == false ? nil : "Nothing left behind")
             : "\(LowtideFormat.count(apps.count, "deleted app")) still \(apps.count == 1 ? "has" : "have") permissions"
                 + (broken > 0 ? ", \(broken) \(broken == 1 ? "fails" : "fail") at login" : "")
         VStack(spacing: 0) {
@@ -248,6 +248,10 @@ private struct LeftoverPermissionsView<Tabs: View>: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     if store.gone == nil {
                         SkeletonRows(count: 6, rowHeight: 56).card()
+                    } else if apps.isEmpty, store.gone?.grantsReadable == false {
+                        // Not having looked isn't the same as finding nothing.
+                        EmptyState("Permissions of deleted apps", art: "cleanup", message: "macOS shows them once Lowtide has Full Disk Access.") { unread }
+                            .frame(minHeight: 380)
                     } else if apps.isEmpty {
                         EmptyState("Nothing left behind", art: "cleanup", message: "No deleted app still has a permission or starts with your Mac.") { unread }
                             .frame(minHeight: 380)

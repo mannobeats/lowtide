@@ -196,7 +196,7 @@ struct DuplicatesPage: View {
                     .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
             }
             .multilineTextAlignment(.center)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128, maximum: 170), spacing: Space.md)], spacing: Space.md) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: Space.md)], spacing: Space.md) {
                 ForEach(Array(Set(settings.tracked).union(store.roots)).sorted { CleanupFS.name($0) < CleanupFS.name($1) }, id: \.self) { folder in
                     FolderCard(path: folder, on: store.roots.contains(folder)) {
                         if store.roots.contains(folder) { store.roots.remove(folder) } else { store.roots.insert(folder) }
@@ -209,7 +209,7 @@ struct DuplicatesPage: View {
                     if let path = CleanupSettings.chooseFolder(prompt: "Look Here") { add(path) }
                 }
             }
-            .frame(maxWidth: 740)
+            .frame(maxWidth: 660)
             HStack(spacing: Space.md) {
                 Text("Files over").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                 Segmented($store.minSize, DuplicatesStore.MinSize.allCases.map { ($0, $0.label) })

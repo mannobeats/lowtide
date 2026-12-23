@@ -292,9 +292,9 @@ final class AppUpdatesModel {
     var pending: [AppUpdate] { all.filter { skipped[$0.id] != $0.available } }
     var skippedList: [AppUpdate] { all.filter { skipped[$0.id] == $0.available } }
     var homebrew: Bool { scan?.homebrew ?? false }
-    /// What one click can install, and what the app or its developer does.
-    var installable: [AppUpdate] { pending.filter { $0.installsHere(homebrew: homebrew) } }
-    var elsewhere: [AppUpdate] { pending.filter { !$0.installsHere(homebrew: homebrew) } }
+    /// What one click can install.
+    /// The App Store only opens its page, one app at a time.
+    var installable: [AppUpdate] { pending.filter { $0.method != .appStore && $0.installsHere(homebrew: homebrew) } }
 
     func isSkipped(_ update: AppUpdate) -> Bool { skipped[update.id] == update.available }
 
@@ -565,10 +565,13 @@ enum AppsReport {
 
 /// `--apps-view tools|plugins|unused|broken` opens a page on one view
 /// (snapshots and tests).
-/// `--apps-select <name>` picks an app or plug-in by name.
+/// `--apps-select <name>` picks an app or plug-in by name, `--apps-check
+/// <name,name>` ticks some, `--apps-uninstall` opens the sheet for them.
 enum AppsLaunchView {
     static let value = argument("--apps-view")
     static let select = argument("--apps-select")
+    static let check = Set((argument("--apps-check") ?? "").split(separator: ",").map(String.init))
+    static let uninstalls = ProcessInfo.processInfo.arguments.contains("--apps-uninstall")
 
     private static func argument(_ flag: String) -> String? {
         let args = ProcessInfo.processInfo.arguments

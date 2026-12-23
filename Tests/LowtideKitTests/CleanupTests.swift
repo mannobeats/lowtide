@@ -527,6 +527,9 @@ final class CleanupScratch {
         #expect(LeftoverScanner.name(of: "com.runnerx.app") == "Runnerx")
         #expect(LeftoverScanner.name(of: "com.topazlabs.Topaz-Photo") == "Topaz-Photo")
         #expect(LeftoverScanner.name(of: "app") == "App")
+        #expect(LeftoverScanner.name(of: "net.spectrasonics.V6") == "Spectrasonics")
+        #expect(LeftoverScanner.name(of: "test.hub.web") == "Hub")
+        #expect(LeftoverScanner.name(of: "com.v2.app") == "V2")
         #expect(LeftoverScanner.name(of: "com.fabfilter.Pro-Q.3") == "Pro-Q")
     }
 
