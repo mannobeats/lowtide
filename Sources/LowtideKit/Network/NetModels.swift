@@ -262,6 +262,8 @@ public struct NetDossier: Sendable {
     /// Seconds between connections it opened to the same server: a regular
     /// rhythm is a beacon.
     public var intervals: [Double]
+    /// The server it calls on a clock, and every how many seconds.
+    public var beat: (host: String, seconds: Int)?
     public var firstSeen: Millis?
     public var countriesKnown: Int
     /// Its usual upload per minute, once there's enough history.

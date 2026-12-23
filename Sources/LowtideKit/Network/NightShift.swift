@@ -104,7 +104,9 @@ public final class NightShift: Sendable {
             task = Task.detached(priority: .background) { [self] in
                 while !Task.isCancelled {
                     tick(now: .now, idle: Self.idleSeconds())
-                    try? await Task.sleep(for: .seconds(5))
+                    // Nobody leaves within half a minute; coming back is noticed sooner.
+                    let away = shift.withLock { $0.awaySince != nil }
+                    try? await Task.sleep(for: .seconds(away ? 10 : 30))
                 }
             }
         }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import LowtideKit
@@ -10,7 +11,7 @@ launchd.1,,,0,0,,,
 tcp6 ::1.8021<->*.*,lo0,Listen,,,,,
 tcp4 127.0.0.1:8021<->*:*,lo0,Listen,,,,,
 apsd.142,,,419625,751703,,,
-tcp4 192.168.1.153:57859<->17.57.144.149:5223,en0,Established,419625,751703,21.22 ms,48.78 ms,
+tcp4 192.168.1.20:57859<->17.57.144.149:5223,en0,Established,419625,751703,21.22 ms,48.78 ms,
 nesessionmanage.149,,,0,0,,,
 udp4 *:*<->*:*,,,,,,,
 syspolicyd.260,,,22579,15292,,,
@@ -52,6 +53,9 @@ tcp4 127.0.0.1:60930<->127.0.0.1:60926,lo0,Established,8116022,327,1.00 ms,1.00 
         #expect(Nettop.appBundle("/usr/sbin/mDNSResponder") == nil)
         #expect(Nettop.toolName("/Users/a/.local/share/claude/versions/2.1.283") == "claude")
         #expect(Nettop.toolName("/opt/homebrew/bin/gh") == "gh")
+        let store = "/Library/SystemExtensions/0A1B2C3D-0000-0000-0000-000000000000/"
+        #expect(Nettop.toolName(store + "io.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/"
+            + "io.tailscale.ipn.macsys.network-extension") == "Tailscale")
         #expect(Nettop.parseSignature("Platform identifier=26\nAuthority=macOS Software Signing") == .apple)
         #expect(Nettop.parseSignature("Authority=Software Signing\nAuthority=Apple Code Signing") == .apple)
         #expect(Nettop.parseSignature("Authority=Developer ID Application: 1804 AUDIO LLC (7CPDA6H8CT)\n") == .developer("1804 AUDIO LLC (7CPDA6H8CT)"))
@@ -90,6 +94,10 @@ tcp4 127.0.0.1:60930<->127.0.0.1:60926,lo0,Established,8116022,327,1.00 ms,1.00 
         #expect(bad == 75 && bad >= ThreatScore.flag)
         #expect(reasons.map(\.label) == ["Not code-signed", "Runs from a temporary, hidden or download folder",
                                          "Calls home on a timer: evil.io every ~60s"])
+        // Polling this Mac's own servers is not calling home.
+        for host in ["127.0.0.1", "::1", "localhost"] {
+            #expect(ThreatScore.score(input(.developer("Acme"), opens: [(host, beacon)])).0 == 0)
+        }
         // A dev tool in a hidden folder is fine when signed.
         #expect(ThreatScore.score(input(.developer("Acme"), path: "/Users/a/.config/x/bin/x")).0 == 0)
         #expect(ThreatScore.score(input(.adHoc, path: "/Users/a/.cargo/bin/x")).0 == 15)
@@ -101,6 +109,16 @@ tcp4 127.0.0.1:60930<->127.0.0.1:60926,lo0,Established,8116022,327,1.00 ms,1.00 
         #expect(why.map(\.label).contains("Unusual remote ports: 6667"))
         #expect(why.map(\.label).contains("Accepts connections from the network on 8080"))
         #expect(why.map(\.label).contains("Uploads far more than it downloads (400 MB out)"))
+    }
+
+    @Test func aSystemExtensionKeepsItsPastUnderItsAppsName() {
+        var stored = Baseline.Memory(created: 1_000)
+        stored.apps["io.tailscale.ipn.macsys.network-extension"] = .init(firstSeen: 2_000, countries: ["CA"], minutes: 90)
+        stored.apps["Tailscale"] = .init(firstSeen: 3_000, countries: ["DE"])
+        var baseline = Baseline()
+        baseline.load(now: 5_000, from: stored)
+        #expect(baseline.memory.apps.keys.sorted() == ["Tailscale"])
+        #expect(baseline.firstSeen("Tailscale") == 2_000 && baseline.memory.apps["Tailscale"]?.countries == ["CA", "DE"])
     }
 
     @Test func remembersWhatsNormal() {
@@ -161,10 +179,87 @@ tcp4 127.0.0.1:60930<->127.0.0.1:60926,lo0,Established,8116022,327,1.00 ms,1.00 
     }
 
     @Test func readsTheLink() {
-        let route = "   route to: default\ndestination: default\n    gateway: 192.168.1.1\n  interface: en0\n      flags: <UP,GATEWAY,DONE>\n"
-        let link = NetLinkReader.parse(route: route, ip: "192.168.1.4", dns: "resolver #1\n  nameserver[0] : 1.1.1.1\n")
-        #expect(link == NetLink(interface: "en0", ip: "192.168.1.4", gateway: "192.168.1.1", dns: "1.1.1.1", vpn: false))
-        #expect(NetLinkReader.parse(route: "interface: utun4\n", ip: nil, dns: "").vpn)
+        let link = NetLinkReader.link(route: ["PrimaryInterface": "en0", "Router": "192.168.1.1"],
+                                      addresses: ["Addresses": ["192.168.1.20"]], dns: ["ServerAddresses": ["1.1.1.1", "8.8.8.8"]])
+        #expect(link == NetLink(interface: "en0", ip: "192.168.1.20", gateway: "192.168.1.1", dns: "1.1.1.1"))
+        #expect(NetLinkReader.link(route: ["PrimaryInterface": "utun4"], addresses: nil, dns: nil).vpn)
+        #expect(NetLinkReader.link(route: nil, addresses: nil, dns: nil) == NetLink())
+    }
+
+    /// The kernel's own list, against sockets this process holds.
+    @Test func readsSocketsFromTheKernel() async throws {
+        let stats = try #require(SocketStats())
+        defer { stats.stop() }
+        let server = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(server) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        try withUnsafeMutablePointer(to: &address) { pointer in
+            try pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                try #require(bind(server, raw, length) == 0 && listen(server, 4) == 0 && getsockname(server, raw, &length) == 0)
+                try #require(connect(client, raw, length) == 0)
+            }
+        }
+        let port = UInt16(bigEndian: address.sin_port)
+        try await Task.sleep(for: .milliseconds(200))
+        let rows = try #require(await stats.snapshot()).filter { $0.pid == getpid() }
+        #expect(rows.contains { $0.socket.listening && $0.socket.localPort == port && $0.state == "Listen" })
+        let mine = try #require(rows.first { $0.socket.remotePort == port && $0.socket.loopback })
+        #expect(mine.iface == "lo0" && abs((mine.opened ?? 0) - .now) < 5_000)
+        // An open socket's bytes keep up with what it sends.
+        _ = Data(count: 5_000).withUnsafeBytes { send(client, $0.baseAddress, $0.count, 0) }
+        try await Task.sleep(for: .milliseconds(200))
+        let busy = try #require(await stats.snapshot()).first { $0.socket == mine.socket }
+        #expect((busy?.bytesOut ?? 0) - mine.bytesOut >= 5_000)
+        // Reset rather than linger: nothing accepts on the other end.
+        var reset = linger(l_onoff: 1, l_linger: 0)
+        setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, socklen_t(MemoryLayout<linger>.size))
+        close(client)
+        // One that opens and closes between two snapshots.
+        let brief = socket(AF_INET, SOCK_STREAM, 0)
+        setsockopt(brief, SOL_SOCKET, SO_LINGER, &reset, socklen_t(MemoryLayout<linger>.size))
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(brief, $0, length) } }
+        close(brief)
+        try await Task.sleep(for: .milliseconds(300))
+        let after = try #require(await stats.snapshot())
+        #expect(after.contains { $0.closed && $0.socket == mine.socket })
+        #expect(after.contains { $0.closed && $0.socket.remotePort == port && $0.socket != mine.socket })
+        #expect(try #require(await stats.snapshot()).allSatisfy { !$0.closed || $0.socket != mine.socket })
+    }
+
+    /// Two sockets that read the same are one row, not traffic.
+    @Test func sameLookingSocketsAreNotTraffic() throws {
+        let engine = NetworkEngine()
+        let rows = Nettop.parse("""
+        ,interface,state,bytes_in,bytes_out,rtt_min,rtt_avg,
+        mDNSResponder.264,,,14754884,5705274,,,
+        udp4 *:5353<->*:*,en0,,8761431,4026971,,,
+        udp4 *:5353<->*:*,bridge100,,120,40,,,
+        """)
+        #expect(rows.count == 2)
+        engine.commit(rows, first: true, elapsed: 1, now: 1_000_000)
+        engine.commit(rows, first: false, elapsed: 1_000, now: 1_001_000)
+        #expect(engine.state.withLock { $0.procs[264]?.rateIn } == 0)
+    }
+
+    /// A source read less often keeps its rate in between, and spreads what
+    /// moved over its own interval.
+    @Test func slowSourcesKeepTheirRate() throws {
+        func row(_ bytes: Int64, over: Millis?) -> NettopRow {
+            NettopRow(pid: 7, name: "daemon", socket: NetSocket("tcp4 10.0.0.2:5000<->203.0.113.9:443")!, iface: "en0", state: "",
+                      bytesIn: bytes, bytesOut: 0, rttMin: nil, rttAvg: nil, over: over)
+        }
+        let engine = NetworkEngine()
+        let rate = { engine.state.withLock { $0.procs[7]?.rateIn } }
+        engine.commit([row(1_000, over: nil)], first: true, elapsed: 1, now: 100_000)
+        engine.commit([row(61_000, over: 60_000)], first: false, elapsed: 10_000, now: 160_000)
+        #expect(rate() == 1_000)
+        engine.commit([row(61_000, over: 0)], first: false, elapsed: 10_000, now: 170_000)
+        #expect(rate() == 1_000)
+        engine.commit([row(61_000, over: 60_000)], first: false, elapsed: 10_000, now: 220_000)
+        #expect(rate() == 0)
     }
 
     @Test func understandsLocalServices() throws {
@@ -245,6 +340,28 @@ tcp4 127.0.0.1:60930<->127.0.0.1:60926,lo0,Established,8116022,327,1.00 ms,1.00 
         engine.push(NetEvent(t: t0, kind: "tripwire", severity: .alert, app: "npm", text: "npm ran a script"))
         #expect(engine.alerts(after: 0).map(\.text) == ["npm ran a script"])
         #expect(engine.history(since: 0).count == 1)
+    }
+
+    /// An app that keeps opening connections looks like a clock only because
+    /// the monitor looks on a clock.
+    @Test func samplingIsNotABeacon() throws {
+        func open(_ n: Int) -> [NettopRow] {
+            let line = "tcp4 192.168.1.2:\(50_000 + n)<->203.0.113.9:443"
+            return [NettopRow(pid: 4242, name: "tool", socket: NetSocket(line)!, iface: "en0", state: "Established",
+                              bytesIn: 10, bytesOut: 10, rttMin: nil, rttAvg: nil)]
+        }
+        func reasons(every: Millis, new: (Int) -> Bool) -> [String] {
+            let engine = NetworkEngine()
+            var n = 0
+            for i in 0..<40 {
+                if new(i) { n += 1 }
+                engine.commit(open(n), first: i == 0, elapsed: every, now: 1_800_000_000_000 + Millis(i) * every)
+            }
+            return engine.overview().apps.first?.reasons.map(\.label).filter { $0.hasPrefix("Calls home") } ?? []
+        }
+        #expect(reasons(every: 10_000) { _ in true }.isEmpty)
+        #expect(reasons(every: 10_000) { $0 % 4 == 0 } == ["Calls home on a timer: 203.0.113.9 every ~40s"])
+        #expect(reasons(every: 3_000) { $0 % 4 == 0 } == ["Calls home on a timer: 203.0.113.9 every ~12s"])
     }
 
     @Test func filesCapturedPackets() throws {
