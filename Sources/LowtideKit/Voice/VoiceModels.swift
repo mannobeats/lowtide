@@ -50,7 +50,7 @@ public enum VoicePaths {
 
     /// The helper writes its own log here (never what was said).
     public static var log: URL {
-        Paths.home.appending(path: "Library/Logs/Lowtide/voice.ndjson")
+        Paths.logs.appending(path: "voice.ndjson")
     }
 
     /// The helper ships in `Contents/Helpers`, its resource bundles beside it.
