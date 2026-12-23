@@ -20,8 +20,6 @@ nonisolated extension UTType {
 /// dividers. Moves glide; dragging a divider is immediate.
 struct TerminalSplitArea: View {
     private var store = SessionStore.shared
-    static let gap: CGFloat = 3
-
     var body: some View {
         GeometryReader { geo in
             let workspace = store.workspace
@@ -38,6 +36,7 @@ struct TerminalSplitArea: View {
                                      zoomed: zoom != nil)
                                 .frame(width: frame.width, height: frame.height)
                                 .offset(x: frame.minX, y: frame.minY)
+                                .transition(.identity)
                         }
                     }
                     if zoom == nil {
@@ -53,8 +52,7 @@ struct TerminalSplitArea: View {
     }
 
     static func frame(_ rect: PaneLayout.Rect, in size: CGSize) -> CGRect {
-        CGRect(x: rect.x * size.width + gap, y: rect.y * size.height + gap,
-               width: max(0, rect.w * size.width - gap * 2), height: max(0, rect.h * size.height - gap * 2))
+        CGRect(x: rect.x * size.width, y: rect.y * size.height, width: rect.w * size.width, height: rect.h * size.height)
     }
 }
 
@@ -76,9 +74,10 @@ private struct DividerHandle: View {
             : CGRect(x: r.x * size.width, y: (r.y + r.h * divider.ratio) * size.height - thickness / 2,
                      width: r.w * size.width, height: thickness)
         ZStack {
-            Rectangle().fill(hovering ? palette.brand.color : .clear)
-                .frame(width: row ? 1 : nil, height: row ? nil : 1)
+            Rectangle().fill((hovering ? palette.brand : palette.line).color)
+                .frame(width: row ? (hovering ? 2 : 1) : nil, height: row ? nil : (hovering ? 2 : 1))
         }
+        .animation(Motion.fast, value: hovering)
         .frame(width: frame.width, height: frame.height)
         .contentShape(.rect)
         .offset(x: frame.minX, y: frame.minY)
@@ -96,17 +95,17 @@ private struct DividerHandle: View {
                 .onEnded { _ in SessionStore.shared.dragging = false }
         )
         .onTapGesture(count: 2) { SessionStore.shared.setRatio(root, path: divider.path, ratio: 0.5) }
-        .help("Drag to resize · double-click to split evenly")
+        .help("Double-click to even out")
         .accessibilityLabel("Resize panes")
     }
 }
 
-/// One session: its header when the tab is split, the terminal, and the
-/// receipt line under it.
+/// One session: its header when the tab is split, and the terminal. Among
+/// panes the one with the keyboard is simply the bright one.
 struct TerminalPaneView: View {
     @Environment(\.palette) private var palette
     @State private var dropTarget = false
-    @State private var headerHovered = false
+    @State private var hovering = false
     let session: TerminalSession
     let framed: Bool
     let focused: Bool
@@ -115,68 +114,185 @@ struct TerminalPaneView: View {
     private var store: SessionStore { SessionStore.shared }
 
     var body: some View {
+        let ground = SwiftUI.Color(nsColor: TerminalColors.current.background)
         VStack(spacing: 0) {
             if framed { header }
             ZStack(alignment: .topLeading) {
                 TerminalSlot(session: session)
-                    .padding(.leading, Space.sm)
-                    .padding(.top, framed ? Space.xxs : Space.sm)
                 Overlays(session: session, focused: focused)
-                    .padding(.leading, Space.sm)
-                    .padding(.top, framed ? Space.xxs : Space.sm)
+                    .padding(TerminalSlot.insets)
+                if framed && !focused {
+                    ground.opacity(0.42).allowsHitTesting(false)
+                }
             }
-            ReceiptStrip(sessionID: session.id)
+            .overlay(alignment: .top) { if session.overhead != nil { OverheadCommand(session: session) } }
+            .overlay(alignment: .bottom) { bottom }
         }
-        .background(Color(nsColor: TerminalColors.current.background))
-        .clipShape(.rect(cornerRadius: framed ? Radius.md : 0))
+        .background(ground)
         .overlay {
-            if framed {
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .strokeBorder((dropTarget ? palette.warn.opacity(0.6) : focused ? palette.brand.opacity(0.45) : palette.line).color)
+            if dropTarget {
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(palette.brandSoft.color)
+                    .overlay(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.ring.color))
+                    .padding(Space.xs)
+                    .allowsHitTesting(false)
             }
         }
-        .opacity(framed && !focused ? 0.82 : 1)
+        .clipped()
+        .animation(Motion.fast, value: focused)
+        .animation(Motion.fast, value: dropTarget)
         .dropDestination(for: TerminalPaneDrag.self) { items, _ in
             guard let from = items.first?.id, from != session.id, store.workspace.tab(from) != nil else { return false }
             store.swap(from, session.id)
             return true
         } isTargeted: { dropTarget = $0 }
+        .onHover { hovering = $0 }
         .onTapGesture { store.focusPane(session.id) }
     }
 
-    private var header: some View {
-        HStack(spacing: Space.sm) {
-            HStack(spacing: 4) {
-                Text(session.programTitle ?? session.tab.title).lineLimit(1).truncationMode(.middle)
-                if session.tab.closed { Text("· Exited").foregroundStyle(palette.ink4.color) }
+    /// One pill at a time: the ended session's way back, or the way down.
+    private var bottom: some View {
+        ZStack {
+            if session.exited {
+                EndedPill(session: session)
+                    .transition(.opacity.combined(with: .offset(y: 8)))
+            } else if session.scrolledUp {
+                BottomPill(session: session)
+                    .transition(.opacity.combined(with: .offset(y: 8)))
             }
-            .font(.ui(.xs))
-            .foregroundStyle(palette.ink3.color)
+        }
+        .padding(.bottom, Space.md)
+        .animation(Motion.base, value: session.scrolledUp)
+        .animation(Motion.base, value: session.exited)
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            ProgramIcon(session: session, active: focused)
+            Text(CommandName.fit(session.displayTitle.masked, limit: 44)).font(.ui(.xs)).lineLimit(1)
+                .privacyBlur()
+                .foregroundStyle((focused ? palette.ink : palette.ink3).color)
             Spacer(minLength: Space.sm)
             HStack(spacing: 0) {
                 SmallTool("rectangle.split.2x1", help: "Split right (⌘D)") { store.split(session.id, axis: .row) }
                 SmallTool("rectangle.split.1x2", help: "Split down (⇧⌘D)") { store.split(session.id, axis: .column) }
                 SmallTool(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                          help: zoomed ? "Restore (⇧⌘↩)" : "Zoom pane (⇧⌘↩)") {
+                          help: zoomed ? "Restore (⇧⌘↩)" : "Zoom (⇧⌘↩)") {
                     store.focusPane(session.id)
                     store.toggleZoom()
                 }
-                SmallTool("xmark", help: "Close pane (⌘W)") { store.closePane(session.id) }
+                SmallTool("xmark", help: "Close (⌘W)") { store.closePane(session.id) }
             }
-            // The tools show when the pointer is on the header, so a row of
-            // split panes reads as names, not as twelve buttons.
-            .opacity(headerHovered ? 1 : 0)
-            .animation(Motion.fast, value: headerHovered)
+            // With the pointer in the pane, so split panes read as names,
+            // not as twelve buttons.
+            .opacity(hovering ? 1 : 0)
+            .animation(Motion.fast, value: hovering)
         }
-        .padding(.leading, Space.sm)
-        .padding(.trailing, Space.xxs)
-        .frame(height: 24)
+        .padding(.leading, Space.md)
+        .padding(.trailing, Space.xs)
+        .frame(height: 30)
         .contentShape(.rect)
-        .onHover { headerHovered = $0 }
         .draggable(TerminalPaneDrag(id: session.id)) {
-            Text(session.tab.title).font(.ui(.xs)).padding(Space.xs).overlaySurface(radius: Radius.sm)
+            Text(session.displayTitle.masked).font(.ui(.xs)).padding(Space.sm).background(palette.overlay.color, in: .capsule)
         }
-        .help("Drag onto another pane to swap them")
+        .contextMenu {
+            Button("Split Right") { store.split(session.id, axis: .row) }
+            Button("Split Down") { store.split(session.id, axis: .column) }
+            Button(zoomed ? "Restore Panes" : "Zoom Pane") {
+                store.focusPane(session.id)
+                store.toggleZoom()
+            }
+            Divider()
+            Button("Close Pane") { store.closePane(session.id) }
+        }
+    }
+}
+
+/// Scrolled up: back to the newest line.
+private struct BottomPill: View {
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+    let session: TerminalSession
+
+    var body: some View {
+        Button { session.scrollToBottom() } label: {
+            HStack(spacing: 6) {
+                if session.newBelow { Circle().fill(palette.brand.color).frame(width: 6, height: 6) }
+                Text(session.newBelow ? "New output" : "Latest").font(.ui(.xs))
+                Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle((hovering ? palette.ink : palette.ink2).color)
+            .padding(.horizontal, Space.md)
+            .frame(height: 28)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .overlaySurface(radius: 14)
+        .onHover { hovering = $0 }
+        .help("Scroll to the end")
+    }
+}
+
+/// The shell or connection ended.
+private struct EndedPill: View {
+    @Environment(\.palette) private var palette
+    let session: TerminalSession
+
+    var body: some View {
+        let bad = session.exitCode.map { $0 != 0 } ?? true
+        HStack(spacing: Space.sm) {
+            Circle().fill((bad ? palette.bad : palette.ink4).color).frame(width: 7, height: 7)
+            Text(session.isLocal ? "Ended" : bad ? "Disconnected" : "Closed").font(.ui(.sm)).foregroundStyle(palette.ink.color)
+            if let code = session.exitCode, code != 0 {
+                Text("exit \(code)").font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+            }
+            Spacer().frame(width: Space.xs)
+            if session.canRestart {
+                Button(session.isLocal ? "Restart" : "Reconnect") { session.restart() }.buttonStyle(.secondary)
+            }
+            Button { SessionStore.shared.closePane(session.id) } label: {
+                HStack(spacing: 6) { Text("Close"); KeyCap(keys: "↩") }
+            }
+            .buttonStyle(.quiet)
+        }
+        .padding(.leading, Space.md)
+        .padding(.trailing, 6)
+        .frame(height: 42)
+        .overlaySurface(radius: 21)
+    }
+}
+
+/// Up in a long output: which command it belongs to. A click goes to it.
+private struct OverheadCommand: View {
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+    let session: TerminalSession
+
+    var body: some View {
+        if let block = session.overhead {
+            Button { session.scroll(to: block) } label: {
+                HStack(spacing: Space.sm) {
+                    Circle().fill((block.failed ? palette.bad : block.running ? palette.brand : palette.ink4).color)
+                        .frame(width: 6, height: 6)
+                        .frame(width: TerminalDecor.gutter)
+                    Text((block.command ?? "Command").masked).font(.mono(.xs)).lineLimit(1).truncationMode(.tail)
+                        .privacyBlur()
+                        .foregroundStyle((hovering ? palette.ink : palette.ink2).color)
+                    Spacer(minLength: Space.md)
+                    if !block.running {
+                        Text(TerminalTime.short(block.duration())).font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                    }
+                    Image(systemName: "arrow.up").font(.system(size: 10, weight: .medium)).foregroundStyle(palette.ink3.color)
+                }
+                .padding(.trailing, Space.lg)
+                .frame(height: 28)
+                .background(SwiftUI.Color(nsColor: TerminalColors.current.background))
+                .hairline(.bottom)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help("Go to the command (⌘↑)")
+        }
     }
 }
 
@@ -210,11 +326,15 @@ private struct SmallTool: View {
 
 // MARK: - The terminal's NSView
 
-/// Hosts a session's long-lived NSView. The view moves between slots (and
-/// out of the window when its tab is hidden) but is never recreated, so a
-/// shell never restarts because the page or the layout changed.
+/// Hosts a session's long-lived NSView with its margins and marks. The view
+/// moves between slots (and out of the window when its tab is hidden) but is
+/// never recreated, so a shell never restarts because the page or the layout
+/// changed.
 struct TerminalSlot: NSViewRepresentable {
     let session: TerminalSession
+
+    /// Room around the text; the margin on the left holds the marks.
+    static let insets = EdgeInsets(top: 8, leading: TerminalDecor.gutter, bottom: 6, trailing: 4)
 
     func makeNSView(context: Context) -> SlotView {
         let slot = SlotView()
@@ -225,29 +345,48 @@ struct TerminalSlot: NSViewRepresentable {
     func updateNSView(_ slot: SlotView, context: Context) { slot.adopt(session) }
 
     static func dismantleNSView(_ slot: SlotView, coordinator: ()) {
-        if let view = slot.session?.view, view.superview === slot { view.removeFromSuperview() }
+        guard let session = slot.session else { return }
+        for view in [session.view, session.decor] where view.superview === slot { view.removeFromSuperview() }
     }
 
     final class SlotView: NSView {
         weak var session: TerminalSession?
         override var isFlipped: Bool { true }
 
+        private var room: CGRect {
+            let i = TerminalSlot.insets
+            return CGRect(x: i.leading, y: i.top, width: max(0, bounds.width - i.leading - i.trailing),
+                          height: max(0, bounds.height - i.top - i.bottom))
+        }
+
         func adopt(_ session: TerminalSession) {
+            if let old = self.session, old !== session {
+                for view in [old.view, old.decor] where view.superview === self { view.removeFromSuperview() }
+            }
             self.session = session
             let view = session.view
             if view.superview !== self {
                 view.removeFromSuperview()
-                view.frame = bounds
-                view.autoresizingMask = [.width, .height]
+                session.decor.removeFromSuperview()
+                view.autoresizingMask = []
+                place()
                 addSubview(view)
+                addSubview(session.decor)
                 focusIfInFront()
             }
             startIfReady()
         }
 
+        private func place() {
+            guard let session, bounds.width > 0 else { return }
+            if session.view.frame != room { session.view.frame = room }
+            if session.decor.frame != bounds { session.decor.frame = bounds }
+            session.decor.refresh()
+        }
+
         override func layout() {
             super.layout()
-            session?.view.frame = bounds
+            place()
             startIfReady()
         }
 
@@ -255,6 +394,7 @@ struct TerminalSlot: NSViewRepresentable {
             super.viewDidMoveToWindow()
             startIfReady()
             focusIfInFront()
+            session?.decor.refresh()
         }
 
         /// A new tab or pane takes the keyboard (and its cursor blinks) as
@@ -268,7 +408,7 @@ struct TerminalSlot: NSViewRepresentable {
 
         private func startIfReady() {
             guard let session, window != nil, bounds.width > 40, bounds.height > 30 else { return }
-            if session.view.frame.size != bounds.size { session.view.frame = bounds }
+            place()
             session.start()
         }
     }
@@ -314,12 +454,16 @@ private struct Overlays: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .overlay(alignment: .topTrailing) {
-                if focused, store.findOpen { FindBar().padding(Space.sm) }
+                if focused, store.findOpen {
+                    FindBar().padding(Space.sm)
+                        .transition(.opacity.combined(with: .offset(y: -8)))
+                }
             }
             .overlay(alignment: .bottomTrailing) {
                 if session.suggestions.isEmpty { CredentialPicker(session: session).padding(Space.lg) }
             }
             .animation(Motion.fast, value: session.suggestions.isEmpty)
+            .animation(Motion.fast, value: store.findOpen)
         }
     }
 
@@ -379,13 +523,13 @@ private struct SuggestionRow: View {
                 .foregroundStyle((selected ? palette.ink2 : palette.ink4).color)
                 .frame(width: 14)
                 .accessibilityLabel(suggestion.kind.rawValue)
-            highlighted.font(.mono(.xs)).lineLimit(1).truncationMode(.tail)
+            highlighted.font(.mono(.xs)).lineLimit(1).truncationMode(.tail).privacyBlur()
             if suggestion.risky {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(palette.warn.color)
                     .accessibilityLabel("Changes or deletes data")
             }
             Spacer(minLength: Space.md)
-            Text(suggestion.description).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+            Text(suggestion.description.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             KeyCap(keys: "Tab").opacity(selected ? 1 : 0)
         }
         .padding(.horizontal, Space.sm)
@@ -395,7 +539,7 @@ private struct SuggestionRow: View {
         .contentShape(.rect)
         .onHover { hovering = $0 }
         .onTapGesture(perform: accept)
-        .help(suggestion.risky ? "Changes or deletes data. Review before running." : suggestion.insertText)
+        .help(suggestion.risky ? "Changes or deletes data" : suggestion.insertText.masked)
     }
 
     /// The matched part in the brand colour.
@@ -420,32 +564,31 @@ private struct FindBar: View {
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.ink3.color)
-            TextField("Find in scrollback", text: $store.findText)
+            Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(palette.ink3.color)
+            TextField("Find", text: $store.findText)
                 .textFieldStyle(.plain)
                 .font(.ui(.sm))
-                .frame(width: 180)
+                .frame(width: 170)
                 .focused($focused)
                 .onSubmit { store.find(next: !NSEvent.modifierFlags.contains(.shift)) }
-                .onChange(of: store.findText) { _, _ in store.find(next: true) }
-            if let summary = store.findSummary {
-                Text(summary.total == 0 ? "No results" : "\(summary.index) of \(summary.total)")
-                    .font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                    .fixedSize()
-            }
+                .onChange(of: store.findText) { _, _ in store.find(fresh: true) }
+            Text(store.findSummary.map { $0.total == 0 ? "None" : "\($0.index) of \($0.total)\($0.total >= 1000 ? "+" : "")" } ?? "")
+                .font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                .frame(minWidth: 52, alignment: .trailing)
             IconButton("textformat", help: "Match case", active: store.findCaseSensitive) {
                 store.findCaseSensitive.toggle()
-                store.find(next: true)
+                store.find(fresh: true)
             }
             IconButton("chevron.up", help: "Previous (⇧⌘G)") { store.find(next: false) }
             IconButton("chevron.down", help: "Next (⌘G)") { store.find(next: true) }
             IconButton("xmark", help: "Done (Esc)") { store.closeFind() }
         }
-        .padding(.leading, Space.sm)
-        .padding(.trailing, Space.xxs)
-        .frame(height: 34)
-        .overlaySurface(radius: Radius.md)
+        .padding(.leading, Space.md)
+        .padding(.trailing, Space.xs)
+        .frame(height: 38)
+        .overlaySurface(radius: 19)
         .onAppear { focused = true }
+        .onChange(of: store.findFocus) { _, _ in focused = true }
         .onExitCommand { store.closeFind() }
     }
 }
@@ -470,7 +613,7 @@ private struct CredentialPicker: View {
             case .password:
                 let account = Identity.passwordAccount(identity.id)
                 return Option(id: account, label: identity.name,
-                              meta: identity.username.map { "Password · \($0)" } ?? "Password", preferred: account == preferred)
+                              meta: identity.username.map { AppModel.shared.privacy ? "Password" : "Password · \($0)" } ?? "Password", preferred: account == preferred)
             case .sshKey where identity.hasPassphrase:
                 let account = Identity.passphraseAccount(identity.id)
                 return Option(id: account, label: identity.name, meta: "SSH key passphrase", preferred: account == preferred)
@@ -490,16 +633,16 @@ private struct CredentialPicker: View {
                 Button { session.credentialPickerOpen = true } label: {
                     HStack(spacing: Space.sm) {
                         NavIcon("credentials", size: 14).foregroundStyle(palette.brand.color)
-                        Text("Fill saved password").font(.ui(.sm))
+                        Text("Fill password").font(.ui(.sm))
                         KeyCap(keys: "⇧⌘P")
                     }
                     .padding(.horizontal, Space.md)
-                    .frame(height: 32)
-                    .overlaySurface(radius: Radius.md)
-                    .contentShape(.rect)
+                    .frame(height: 34)
+                    .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
-                .help("Choose a saved credential (⇧⌘P)")
+                .overlaySurface(radius: 17)
+                .help("Saved credentials (⇧⌘P)")
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
             }
         }
@@ -507,25 +650,21 @@ private struct CredentialPicker: View {
 
     private func list(_ options: [Option]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Saved credentials").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                    Text(session.secretPrompt != nil ? "Sent straight from the macOS Keychain" : "Use when the terminal asks for a password")
-                        .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                }
+            HStack {
+                Text("Saved credentials").font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
                 Spacer()
-                IconButton("xmark", help: "Close saved credentials") { session.credentialPickerOpen = false }
+                IconButton("xmark", help: "Close (Esc)") { session.credentialPickerOpen = false }
             }
             .padding(.leading, Space.md)
             .padding(.trailing, Space.xs)
-            .padding(.vertical, Space.sm)
+            .frame(height: 40)
             Hairline()
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(options) { option in
                         CredentialRow(option: option) {
                             if !session.sendSecret(option.id) {
-                                Toasts.shared.show("Wait until the terminal asks for a password or passphrase", tone: .warn)
+                                Toasts.shared.show("The terminal isn't asking for a password", tone: .warn)
                             }
                         }
                     }
@@ -552,7 +691,7 @@ private struct CredentialRow: View {
             HStack(spacing: Space.sm) {
                 NavIcon("credentials", size: 16).foregroundStyle((option.preferred ? palette.brand : palette.ink3).color)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(option.label).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(option.label.masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).privacyBlur()
                     Text(option.preferred ? "Suggested · \(option.meta)" : option.meta)
                         .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
@@ -565,88 +704,5 @@ private struct CredentialRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-    }
-}
-
-// MARK: - Receipt strip
-
-/// The line under a pane: what the running command is doing, then the
-/// receipt of the last one until the next starts. The install watch fills
-/// it; sessions it doesn't follow show nothing here.
-private struct ReceiptStrip: View {
-    @Environment(\.palette) private var palette
-    let sessionID: String
-    private var feed = TerminalReceiptFeed.shared
-
-    init(sessionID: String) { self.sessionID = sessionID }
-
-    var body: some View {
-        let _ = feed.version
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let activity = TerminalSessions.shared.activity(sessionID)
-            if let activity, context.date.timeIntervalSince(activity.started) > 2.5 {
-                // Quick commands don't need a live line; long ones do.
-                HStack(spacing: Space.sm) {
-                    StatusDot(tone: .brand, pulsing: true)
-                    Text(activity.command).font(.mono(.xxs)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                    Spacer(minLength: Space.sm)
-                    Text("\(LowtideKitFormat.duration(context.date.timeIntervalSince(activity.started))) · \(LowtideKitFormat.count(activity.hosts, "host")) · \(LowtideKitFormat.count(activity.files, "file"))")
-                        .font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                }
-                .padding(.horizontal, Space.sm)
-                .frame(height: 24)
-                .hairline(.top)
-            } else if activity == nil, let receipt = TerminalSessions.shared.receipt(sessionID) {
-                receiptLine(receipt)
-            }
-        }
-    }
-
-    private func receiptLine(_ receipt: TerminalSessions.Receipt) -> some View {
-        let tone: Tone = switch receipt.verdict {
-        case .alert: .bad
-        case .notice: .warn
-        case .info: .ok
-        }
-        return HStack(spacing: Space.sm) {
-            Image(systemName: receipt.verdict == .alert ? "xmark.shield.fill" : receipt.verdict == .notice ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 10)).foregroundStyle(tone.color(palette).color)
-            Button {
-                RunsStore.shared.focus = receipt.runID.flatMap { UInt64($0) }
-                AppModel.shared.open(.history)
-            } label: {
-                HStack(spacing: Space.sm) {
-                    Text(receipt.command).font(.mono(.xxs)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                        .frame(maxWidth: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                    Text(LowtideKitFormat.duration(receipt.ended.timeIntervalSince(receipt.started))).font(.ui(.xxs)).monospacedDigit()
-                    Text(receipt.summary).font(.ui(.xxs)).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(palette.ink3.color)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .help("Open the full receipt")
-            IconButton("xmark", help: "Dismiss receipt") { TerminalSessions.shared.dismiss(sessionID) }
-                .scaleEffect(0.8)
-        }
-        .padding(.leading, Space.sm)
-        .frame(height: 24)
-        .background(receipt.verdict == .info ? .clear : tone.soft(palette).opacity(0.4).color)
-        .hairline(.top)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-}
-
-/// Re-renders the receipt lines when the install watch hands one back.
-@Observable
-final class TerminalReceiptFeed {
-    static let shared = TerminalReceiptFeed()
-    private(set) var version = 0
-
-    func start() {
-        TerminalSessions.shared.observe {
-            Task { @MainActor in TerminalReceiptFeed.shared.version += 1 }
-        }
     }
 }

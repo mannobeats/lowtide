@@ -15,7 +15,7 @@ final class SessionStore {
         didSet { if workspace.pinnedForRestore != oldValue.pinnedForRestore { savePinned() } }
     }
     private(set) var sessions: [String: TerminalSession] = [:]
-    var findOpen = false
+    private(set) var findOpen = false
     var findText = ""
     var findCaseSensitive = false
     private(set) var findSummary: (index: Int, total: Int)?
@@ -27,6 +27,9 @@ final class SessionStore {
     private let pinnedFile = "terminal-tabs.json"
 
     var page: Page { AppModel.shared.page }
+
+    /// A new shell's tab until it is renamed; it shows its folder instead.
+    static let localTitle = "Local"
 
     init() {
         workspace.restore(JSONStore.load(pinnedFile, default: [TerminalTab]()))
@@ -51,7 +54,7 @@ final class SessionStore {
     }
 
     @discardableResult
-    func openLocal(cwd: String? = nil, title: String = "Local", initialInput: String? = nil) -> String {
+    func openLocal(cwd: String? = nil, title: String = localTitle, initialInput: String? = nil) -> String {
         let tab = TerminalTab(kind: .local, title: title, command: Self.defaultShell(cwd: cwd), initialInput: initialInput)
         adopt(tab)
         withAnimation(Motion.fast) { _ = workspace.add(tab) }
@@ -88,6 +91,7 @@ final class SessionStore {
 
     func select(_ id: String) {
         workspace.activeID = workspace.root(of: id)
+        activeChanged()
         focusSoon()
     }
 
@@ -97,14 +101,22 @@ final class SessionStore {
         if workspace.activeID != workspace.root(of: id) { workspace.activeID = workspace.root(of: id) }
     }
 
+    /// The tab in front changed: its news has been seen, its search is its own.
+    private func activeChanged() {
+        if let root = workspace.activeID {
+            for pane in workspace.panes(of: root) { sessions[pane]?.seen() }
+        }
+        if findOpen { closeFind() }
+    }
+
     func close(_ id: String) {
-        let gone = workspace.close(id)
+        let gone = withAnimation(Motion.base) { workspace.close(id) }
         dispose(gone)
         focusSoon()
     }
 
     func closeOthers(_ id: String) {
-        dispose(workspace.closeOthers(id))
+        dispose(withAnimation(Motion.base) { workspace.closeOthers(id) })
         focusSoon()
     }
 
@@ -120,16 +132,17 @@ final class SessionStore {
             sessions[id] = nil
         }
         if workspace.tabs.isEmpty { findOpen = false }
+        activeChanged()
     }
 
     func duplicate(_ id: String) {
-        guard let copy = workspace.duplicate(id), let tab = workspace.tab(copy) else { return }
+        guard let copy = withAnimation(Motion.fast, { workspace.duplicate(id) }), let tab = workspace.tab(copy) else { return }
         adopt(tab)
         focusSoon()
     }
 
     func rename(_ id: String, to title: String) { workspace.rename(id, to: title) }
-    func togglePin(_ id: String) { workspace.togglePin(id) }
+    func togglePin(_ id: String) { withAnimation(Motion.spring) { workspace.togglePin(id) } }
     func moveTab(_ id: String, to target: String) { workspace.moveTab(id, to: target) }
 
     /// A new session beside a pane: a shell in the same folder, or another
@@ -144,7 +157,7 @@ final class SessionStore {
             pane = TerminalTab(kind: .ssh, title: source.title, command: source.command, hostID: source.hostID,
                                identityID: source.identityID)
         } else {
-            pane = TerminalTab(kind: .local, title: "Local", command: Self.defaultShell(cwd: sessions[source.id]?.currentDirectory()))
+            pane = TerminalTab(kind: .local, title: Self.localTitle, command: Self.defaultShell(cwd: sessions[source.id]?.currentDirectory()))
         }
         adopt(pane)
         withAnimation(Motion.spring) {
@@ -172,10 +185,18 @@ final class SessionStore {
 
     func cycle(_ delta: Int) {
         workspace.cycle(delta)
+        activeChanged()
         focusSoon()
     }
 
     func sessionExited(_ id: String) { workspace.markExited(id) }
+    func sessionRestarted(_ id: String) { workspace.markExited(id, false) }
+
+    /// Tabs that carry something unseen, for the page to clear when it shows.
+    func pageShown() {
+        activeChanged()
+        focusSoon()
+    }
 
     /// Gives the focused pane the keyboard once it's on screen.
     func focusSoon() {
@@ -198,21 +219,47 @@ final class SessionStore {
 
     // MARK: Find
 
-    func find(next: Bool = true) {
+    /// ⌘F. Selected text is what to look for, as everywhere on the Mac.
+    func openFind() {
+        guard let session = focusedSession else { return }
+        if session.view.selectionActive, let text = session.view.getSelection()?.trimmingCharacters(in: .newlines),
+           !text.isEmpty, !text.contains("\n"), text.count < 200 {
+            findText = text
+        }
+        findOpen = true
+        findFocus += 1
+        if !findText.isEmpty { find(fresh: true) }
+    }
+    /// Counts up to give the field the keyboard again when ⌘F is pressed twice.
+    private(set) var findFocus = 0
+    @ObservationIgnored private var countTask: Task<Void, Never>?
+
+    /// `fresh`: the text changed, so start over from the newest line.
+    func find(next: Bool = true, fresh: Bool = false) {
         guard let view = focusedSession?.view, !findText.isEmpty else {
             findSummary = nil
+            focusedSession?.view.clearSearch()
             return
         }
-        let options = SearchOptions(caseSensitive: findCaseSensitive)
-        _ = next ? view.findNext(findText, options: options) : view.findPrevious(findText, options: options)
-        let summary = view.searchMatchSummary(findText, options: options)
-        findSummary = (summary.index, summary.total)
+        let options = SearchOptions(caseSensitive: findCaseSensitive), text = findText
+        if fresh { view.clearSearch() }
+        let found = next && !fresh ? view.findNext(text, options: options) : view.findPrevious(text, options: options)
+        guard found else { findSummary = (0, 0); return }
+        // Counting reads the whole scrollback: once typing rests.
+        countTask?.cancel()
+        countTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, !Task.isCancelled, self.findOpen else { return }
+            let summary = view.searchMatchSummary(text, options: options)
+            self.findSummary = (summary.index, summary.total)
+        }
     }
 
     func closeFind() {
+        countTask?.cancel()
         findOpen = false
         findSummary = nil
-        focusedSession?.view.clearSearch()
+        for session in sessions.values where session.view.selectionActive { session.view.clearSearch() }
         focusSoon()
     }
 
@@ -232,6 +279,29 @@ final class SessionStore {
     func followAppearance() {
         followColors()
         followSettings()
+        followPrivacy()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSApplication.didBecomeActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    let store = SessionStore.shared
+                    guard store.page == .sessions else { return }
+                    store.focusedSession?.caretMoved()
+                    if NSApp.isActive, let root = store.workspace.activeID {
+                        for pane in store.workspace.panes(of: root) { store.sessions[pane]?.seen() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func followPrivacy() {
+        withObservationTracking { _ = AppModel.shared.privacy } onChange: {
+            Task { @MainActor in
+                for session in SessionStore.shared.sessions.values { session.decor.refresh() }
+                SessionStore.shared.followPrivacy()
+            }
+        }
     }
 
     private func followColors() {
@@ -248,7 +318,7 @@ final class SessionStore {
     private func followSettings() {
         withObservationTracking {
             let s = TerminalSettings.shared
-            _ = (s.fontSize, s.cursor, s.cursorBlink, s.optionAsMeta, s.autocomplete)
+            _ = (s.fontName, s.fontSize, s.lineSpacing, s.cursor, s.cursorBlink, s.optionAsMeta, s.autocomplete, s.scrollback)
         } onChange: {
             Task { @MainActor in
                 SessionStore.shared.applySettings()
@@ -324,6 +394,11 @@ final class SessionStore {
             if flags == [.control, .shift], code == kVK_Tab { cycle(-1); return true }
             return false
         }
+        if flags == [.command], code == kVK_UpArrow || code == kVK_DownArrow {
+            guard terminalFocused else { return false }
+            focusedSession?.jump(code == kVK_UpArrow ? -1 : 1)
+            return true
+        }
         let arrows: [Int: PaneLayout.Direction] = [kVK_LeftArrow: .left, kVK_RightArrow: .right, kVK_UpArrow: .up, kVK_DownArrow: .down]
         if let direction = arrows[code] {
             switch flags {
@@ -347,9 +422,12 @@ final class SessionStore {
         case ([.command, .shift], kVK_ANSI_LeftBracket, _): cycle(-1)
         case ([.command], _, "f"):
             guard !workspace.tabs.isEmpty else { return false }
-            findOpen = true
+            openFind()
         case ([.command], _, "g"): find(next: true)
         case ([.command, .shift], _, "g"): find(next: false)
+        case ([.command, .shift], _, "c"):
+            guard let session = focusedSession, let block = session.lastWithOutput else { return false }
+            session.copyOutput(of: block)
         case ([.command], kVK_ANSI_Equal, _), ([.command, .shift], kVK_ANSI_Equal, _): TerminalSettings.shared.bigger()
         case ([.command], kVK_ANSI_Minus, _): TerminalSettings.shared.smaller()
         case ([.command], kVK_ANSI_0, _): TerminalSettings.shared.actualSize()
