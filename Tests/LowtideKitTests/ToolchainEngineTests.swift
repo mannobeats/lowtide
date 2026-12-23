@@ -3,6 +3,20 @@ import Testing
 @testable import LowtideKit
 
 @Suite struct ToolchainEngineTests {
+    /// Forty packages updated in one go read as one line, failures apart.
+    @Test func joinsOperationsThatRanTogether() {
+        func entry(_ name: String, _ at: Double, action: String = "update", source: String = "Homebrew", ok: Bool = true) -> ActivityEntry {
+            ActivityEntry(action: action, itemName: name, sourceName: source, succeeded: ok, createdAt: Date(timeIntervalSince1970: at),
+                          previousVersion: "1", resultingVersion: "2")
+        }
+        let batches = ActivityBatch.group([entry("a", 5000), entry("b", 4900), entry("c", 4800, ok: false), entry("d", 4700),
+                                           entry("e", 1000), entry("f", 900, action: "uninstall", source: "npm")])
+        #expect(batches.map(\.title) == ["Updated 2 packages", "Couldn't update c", "Updated d", "Updated e", "Removed f"])
+        #expect(batches[0].detail == "a and b" && batches[2].detail == "1 → 2")
+        #expect(ActivityBatch.group([]).isEmpty)
+        #expect(ToolList.names(["a", "b", "c", "d"]) == "a, b and 2 others" && ToolList.names(["a", "b"]) == "a and b")
+    }
+
     @Test func oneManagerRunsAtATime() async {
         let locks = ToolLock()
         let order = LineTail()

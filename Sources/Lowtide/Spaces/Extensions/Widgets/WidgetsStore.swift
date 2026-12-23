@@ -1,7 +1,7 @@
 import LowtideKit
 import SwiftUI
 
-/// The widgets the person picked, in menu-bar order, and the strip's colour
+/// The widgets the person picked, in menu-bar order, and the strip's color
 /// preset. Whether the extension is on lives in `extension.widgets`
 /// (the Extensions gallery toggles it).
 @Observable
@@ -63,7 +63,12 @@ final class WidgetsStore {
         changed()
     }
 
-    private func changed() { WidgetsStatusItem.shared.redraw() }
+    private func changed() { WidgetsStatusItem.shared.widgetsChanged() }
+
+    /// What the monitor has to read for the widgets shown.
+    var feeds: SystemModel.Feeds {
+        SystemModel.Feeds(rawValue: widgets.reduce(into: SystemMonitor.Parts()) { $0.formUnion($1.metric.parts) }.rawValue)
+    }
 }
 
 /// Drawing the strip from the live readings, for the menu bar and the page.
@@ -75,12 +80,22 @@ enum WidgetDrawing {
         return WidgetRenderer.strip([(piece, widgetTone(spec.metric, color, readings))], dark: dark, scale: scale)
     }
 
-    /// Several widgets as one strip.
-    static func strip(_ specs: [(WidgetSpec, WidgetColor)], readings: WidgetReadings, dark: Bool, scale: Double = 2) -> WidgetBitmap? {
-        let pieces = specs.compactMap { spec, color in
-            widgetPiece(spec.metric, spec.style, readings).map { ($0, widgetTone(spec.metric, color, readings)) }
+    /// Several widgets, resolved to what they draw. Comparing these is far
+    /// cheaper than comparing pictures.
+    static func pieces(_ specs: [(WidgetSpec, WidgetColor)], readings: WidgetReadings) -> [Piece] {
+        specs.compactMap { spec, color in
+            widgetPiece(spec.metric, spec.style, readings).map { Piece(piece: $0, tone: widgetTone(spec.metric, color, readings)) }
         }
-        return pieces.isEmpty ? nil : WidgetRenderer.strip(pieces, dark: dark, scale: scale)
+    }
+
+    struct Piece: Equatable {
+        var piece: WidgetPiece
+        var tone: WidgetTone
+    }
+
+    /// Several widgets as one strip.
+    static func strip(_ pieces: [Piece], dark: Bool, scale: Double = 2) -> WidgetBitmap? {
+        pieces.isEmpty ? nil : WidgetRenderer.strip(pieces.map { ($0.piece, $0.tone) }, dark: dark, scale: scale)
     }
 
     @MainActor static var readings: WidgetReadings {
@@ -89,16 +104,18 @@ enum WidgetDrawing {
 }
 
 /// A widget exactly as the menu bar draws it: a template tinted with the
-/// text colour, or a coloured drawing made for the bar behind it.
+/// text color, or a colored drawing made for the bar behind it.
 struct WidgetGlyph: View {
     let bitmap: WidgetBitmap?
     /// Shrinks to the width it's given (never grows past its own size), so a
     /// whole strip fits a narrow tile.
     var fit = false
+    /// Larger than life, for the page's editor.
+    var zoom: CGFloat = 1
 
     var body: some View {
         if let bitmap {
-            let image = Image(decorative: bitmap.image, scale: bitmap.scale)
+            let image = Image(decorative: bitmap.image, scale: bitmap.scale / zoom)
             let drawn = Group {
                 if bitmap.template { image.renderingMode(.template) } else { image }
             }
@@ -110,10 +127,10 @@ struct WidgetGlyph: View {
                 .aspectRatio(bitmap.size, contentMode: .fit)
                 .frame(maxWidth: bitmap.size.width, maxHeight: bitmap.size.height)
             } else {
-                drawn.frame(width: bitmap.size.width, height: bitmap.size.height)
+                drawn.frame(width: bitmap.size.width * zoom, height: bitmap.size.height * zoom)
             }
         } else {
-            RoundedRectangle(cornerRadius: 3).fill(.quaternary).frame(width: 32, height: 18)
+            RoundedRectangle(cornerRadius: 3).fill(.quaternary).frame(width: 32 * zoom, height: 18 * zoom)
         }
     }
 }

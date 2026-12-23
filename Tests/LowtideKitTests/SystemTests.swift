@@ -42,6 +42,34 @@ import Testing
         #expect(abs(totals.power.total - 2.8) < 1e-9)
     }
 
+    /// macOS 27 reports every CPU energy channel as zero.
+    @Test func cpuWattsComeFromProcessesWhenTheChipSaysNothing() {
+        // Readable processes had 600% of the 800% in use.
+        #expect(PowerDraw.cpuEstimate(watts: 15, readable: 600, machine: 800) == 20)
+        // Never scaled down, never by an absurd amount.
+        #expect(PowerDraw.cpuEstimate(watts: 15, readable: 900, machine: 800) == 15)
+        #expect(PowerDraw.cpuEstimate(watts: 1, readable: 1, machine: 800) == 4)
+        #expect(PowerDraw.cpuEstimate(watts: 0, readable: 100, machine: 800) == nil)
+        #expect(PowerDraw.cpuEstimate(watts: 1, readable: 0, machine: 800) == nil)
+
+        var power = PowerDraw(gpu: 1, soc: 38, system: 51)
+        power.estimate(cpu: 20)
+        #expect(power.cpu == 20 && power.cpuEstimated)
+        #expect(power.restOfChip == 17 && power.restOfMac == 13 && power.total == 51)
+        // The parts never add up to more than the chip.
+        power.estimate(cpu: 90)
+        #expect(power.cpu == 37 && power.restOfChip == 0)
+        var unknown = PowerDraw(gpu: 1)
+        unknown.estimate(cpu: 5)
+        #expect(unknown.total == 6)
+    }
+
+    @Test func onlyUsedChannelsAreSubscribed() {
+        #expect(EnergyTotals.block("PACC0_CPU3") == nil && EnergyTotals.block("PCPU0_CPU") == .cpuPart)
+        #expect(EnergyTotals.block("CPU Energy") == .cpuTotal && EnergyTotals.block("GPU SRAM") == nil)
+        #expect(IOReportMath.isTraffic("DCS RD") && IOReportMath.isTraffic("ANS2 DCS WR") && !IOReportMath.isTraffic("DCS RDX"))
+    }
+
     @Test func memoryTrafficGoesToItsClient() {
         var out = PowerSampler.Reading()
         IOReportMath.addTraffic(name: "DCS RD", rate: 4e9, to: &out)
@@ -95,18 +123,48 @@ import Testing
 }
 
 @Suite struct SystemSensorTests {
-    @Test func smcKeysName() {
-        #expect(SensorNames.smc("Tp09") == (.cpu, "Performance core"))
-        #expect(SensorNames.smc("Te05") == (.cpu, "Efficiency core"))
-        #expect(SensorNames.smc("TCMz") == (.cpu, "CPU die"))
-        #expect(SensorNames.smc("Tg0f") == (.gpu, "GPU"))
-        #expect(SensorNames.smc("TPD0") == (.soc, "SoC package"))
-        #expect(SensorNames.smc("TH0x") == (.storage, "SSD"))
-        #expect(SensorNames.smc("TB0T") == (.battery, "Battery"))
-        #expect(SensorNames.smc("Tb0P") == (.other, "Board"))
-        #expect(SensorNames.smc("Tm0P") == (.memory, "Memory"))
-        #expect(SensorNames.smc("TW0P") == (.other, "Wireless"))
-        #expect(SensorNames.smc("T") == (.other, "Sensor"))
+    @Test func smcKeysHaveAPlace() {
+        let places: [(String, Sensor.Place?)] = [
+            ("Tp09", .performance), ("Te05", .efficiency), ("Tg0f", .gpu), ("TC10", .cpuDie), ("TPD0", .package),
+            ("TRD3", .package), ("TH0x", .ssd), ("TB0T", .battery), ("Tb0P", .board), ("Tm0P", .memory),
+            ("TW0P", .wireless), ("TCHP", .heatPipe), ("Ts0P", .palmRest), ("Ts04", .die), ("Td08", .die),
+            ("TDEL", .display), ("TPMP", .power), ("TSVR", .power), ("TMVR", .power), ("TaLP", .air), ("T", .other),
+            // Calculated from other sensors.
+            ("TCMz", nil), ("TVD0", nil), ("TCDX", nil),
+        ]
+        for (key, place) in places { #expect(SensorNames.place(key) == place, "\(key)") }
+    }
+
+    /// Real readings from an M1 Max: one core sensor is three keys.
+    @Test func neighboringKeysAreOneSensor() {
+        let sensors = SensorNames.sensors([
+            ("Tp00", 72.8), ("Tp01", 81.8), ("Tp02", 86.6), ("Tp0O", 74.8), ("Tp0P", 83.7), ("Tp0Q", 88.4),
+            ("Tg04", 56.6), ("Tg05", 65.8), ("TCMb", 86.5), ("TCMz", 91.7),
+            ("TPD0", 56.4), ("TPDa", 55.7), ("TPDX", 56.4), ("TH0a", 38), ("TH0b", 37.4), ("TH0x", 38),
+            // Not temperatures: a flag, an absent sensor, a difference.
+            ("TVMD", 1), ("Tz11", 0), ("Ta04", 0), ("Ta05", 8.5), ("Ta06", 10.9),
+        ])
+        let cores = sensors.filter { $0.place == .performance }
+        #expect(cores.map(\.celsius) == [81.8, 83.7])
+        #expect(cores.map(\.peak) == [86.6, 88.4])
+        #expect(cores.map(\.name) == ["Performance cores 1", "Performance cores 2"])
+        #expect(sensors.filter { $0.place == .gpu }.map(\.celsius) == [65.8])
+        #expect(sensors.filter { $0.place == .package }.count == 2)
+        #expect(sensors.filter { $0.place == .ssd }.count == 2)
+        #expect(sensors.count == 7)
+        #expect(Set(sensors.map(\.id)).count == sensors.count)
+
+        let groups = SensorGroup.groups(sensors)
+        #expect(groups.map(\.place) == [.performance, .gpu, .package, .ssd])
+        #expect(abs(groups[0].average - 82.75) < 0.001 && groups[0].hottest == 88.4)
+        #expect(SystemMonitor.cpuSensors(sensors) == cores)
+    }
+
+    /// Macs that list one key per core (M1, M2, M4) keep them all.
+    @Test func singleKeysStaySensors() {
+        let sensors = SensorNames.sensors([("Tp01", 50), ("Tp05", 51), ("Tp09", 52), ("Tp0D", 53), ("Tp0V", 54), ("Tp0Y", 55)])
+        #expect(sensors.map(\.celsius) == [50, 51, 52, 53, 54, 55])
+        #expect(SensorNames.sensors([("TCMb", 60), ("TCMz", 70)]).map(\.peak) == [70])
     }
 
     @Test func hidSensorsName() {
@@ -115,12 +173,12 @@ import Testing
         #expect(SensorNames.hidName("GPU MTR Temp Sensor1") == "GPU 1")
         #expect(SensorNames.hidName("NAND CH0 temp") == "SSD")
         #expect(SensorNames.hidName("gas gauge battery") == "Battery")
-        #expect(SensorNames.hidName("PMU tdie5") == "SoC die 5")
+        #expect(SensorNames.hidName("PMU tdie5") == "Chip package 5")
         #expect(SensorNames.hidName("PMU TP3w") == "PMU TP3w")
-        #expect(SensorNames.hidKind("pACC MTR Temp Sensor3") == .cpu)
-        #expect(SensorNames.hidKind("PMU tdie5") == .soc)
-        #expect(SensorNames.hidKind("gas gauge battery") == .battery)
-        #expect(SensorNames.hidKind("NAND CH0 temp") == .storage)
+        #expect(SensorNames.hidPlace("pACC MTR Temp Sensor3") == .performance)
+        #expect(SensorNames.hidPlace("PMU tdie5") == .package)
+        #expect(SensorNames.hidPlace("gas gauge battery") == .battery)
+        #expect(SensorNames.hidPlace("NAND CH0 temp") == .ssd)
     }
 
     @Test func smcValuesDecode() {
@@ -238,8 +296,70 @@ import Testing
         ProcessSampler.sharePower(&rows, cpuWatts: 8, gpuWatts: 4, load: (400, 50))
         #expect(rows[0].watts == 2 + 4)
         #expect(rows[1].watts == 2)
+        for i in rows.indices { rows[i].watts = 0 }
         ProcessSampler.sharePower(&rows, cpuWatts: 0, gpuWatts: 0, load: (0, 0))
         #expect(rows.allSatisfy { $0.watts == 0 })
+    }
+
+    @Test func ratesNeedTheSameProcess() {
+        let before = ProcessSampler.Counters(started: 1, cpuNS: 1e9, disk: 1_000, gpuNS: 0, energyNJ: 2_000_000_000)
+        var now = ProcessSampler.Counters(started: 1, cpuNS: 2e9, disk: 5_000, gpuNS: 500_000_000, energyNJ: 6_000_000_000)
+        #expect(ProcessSampler.rates(from: before, to: now, seconds: 2) == (50, 25, 2_000, 2))
+        // The pid was used again: its totals belong to someone else.
+        now.started = 9
+        #expect(ProcessSampler.rates(from: before, to: now, seconds: 2) == (0, 0, 0, 0))
+        #expect(ProcessSampler.rates(from: nil, to: now, seconds: 2) == (0, 0, 0, 0))
+    }
+
+    @Test func measuredEnergyIsNotSharedAgain() {
+        var rows = [row(1, "a", cpu: 100, watts: 2, gpu: 50), row(2, "b", cpu: 100, watts: 0, gpu: 0)]
+        ProcessSampler.sharePower(&rows, cpuWatts: 8, gpuWatts: 4, load: (400, 50))
+        #expect(rows.map(\.watts) == [6, 0])
+    }
+
+    private func row(_ pid: Int32, _ name: String, ppid: Int32 = 1, path: String? = nil, cpu: Double = 0,
+                     watts: Double = 0, gpu: Double = 0) -> ProcessRow {
+        ProcessRow(pid: pid, ppid: ppid, name: name, path: path, app: path.flatMap(ProcessKind.appBundle), cpu: cpu,
+                   memory: 10, watts: watts, diskRate: 0, gpu: gpu, userOwned: true)
+    }
+
+    @Test func groupsByApp() {
+        let rows = [
+            row(20, "Slack Helper", ppid: 10, path: "/Applications/Slack.app/Contents/Frameworks/Slack Helper.app/Contents/MacOS/Slack Helper", cpu: 30),
+            row(10, "Slack", path: "/Applications/Slack.app/Contents/MacOS/Slack", cpu: 5),
+            row(30, "trustd", path: "/usr/libexec/trustd", cpu: 1), row(31, "cfprefsd", path: "/usr/sbin/cfprefsd"),
+            row(40, "node", path: "/opt/homebrew/bin/node", cpu: 2), row(41, "node", path: "/opt/homebrew/bin/node", cpu: 3),
+        ]
+        let groups = ProcessGroup.groups(rows)
+        #expect(groups.map(\.name) == ["Slack", "macOS", "node"])
+        #expect(groups.map(\.kind) == [.app, .system, .tool])
+        #expect(groups[0].cpu == 35 && groups[0].main.pid == 10 && groups[0].members.map(\.pid) == [20, 10])
+        #expect(groups[2].main.pid == 40 && groups[2].memory == 20)
+    }
+
+    @Test func equalRowsKeepTheirOrder() {
+        let quiet = [row(3, "c"), row(1, "a"), row(2, "B"), row(9, "z", cpu: 50)]
+        #expect(ProcessSort.cpu.sorted(quiet).map(\.pid) == [9, 1, 2, 3])
+        #expect(ProcessSort.cpu.sorted(quiet, reversed: true).map(\.pid) == [1, 2, 3, 9])
+        #expect(ProcessSort.name.sorted(quiet).map(\.pid) == [1, 2, 3, 9])
+        #expect(ProcessSort.name.sorted(quiet, reversed: true).map(\.pid) == [9, 3, 2, 1])
+        // A difference too small to be shown doesn't swap rows.
+        #expect(ProcessSort.cpu.sorted([row(5, "b", cpu: 1.02), row(4, "a", cpu: 1.01)]).map(\.pid) == [4, 5])
+        #expect(ProcessSort.holding([Int32(2), 7, 1], quiet, id: \.pid).map(\.pid) == [2, 1, 3, 9])
+    }
+
+    @Test func neverEndsAReusedPid() async throws {
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        try sleeper.run()
+        let pid = sleeper.processIdentifier
+        let started = try #require(ProcTable.entry(pid)?.started)
+        await #expect(throws: LowtideError.self) { try await ProcessControl.end(pid, started: started - 1, mode: .quit) }
+        #expect(sleeper.isRunning)
+        try await ProcessControl.end(pid, started: started, mode: .quit)
+        sleeper.waitUntilExit()
+        #expect(sleeper.terminationReason == .uncaughtSignal)
     }
 
     @Test func treeEndsChildrenFirst() {
@@ -272,6 +392,11 @@ import Testing
         #expect(SystemFormat.cpuTime(4.24) == "4.2 s")
         #expect(SystemFormat.cpuTime(723) == "12 min 3 s")
         #expect(SystemFormat.cpuTime(11_520) == "3 h 12 min")
+        // Rounding carries over to the next unit.
+        #expect(SystemFormat.cpuTime(119.7) == "2 min 0 s" && SystemFormat.cpuTime(59.97) == "1 min 0 s")
+        #expect(SystemFormat.amount(999_600) == "1.0 MB" && SystemFormat.amount(999.7) == "1 KB")
+        #expect(SystemFormat.memory(1_048_200) == "1.0 MB" && SystemFormat.memory(10_430_000) == "9.9 MB")
+        #expect(SystemFormat.watts(9.996) == "10.0 W")
         let now = Date()
         #expect(SystemFormat.running(since: now.addingTimeInterval(-14 * 60), now: now) == "14 min")
         #expect(SystemFormat.running(since: now.addingTimeInterval(-(3 * 3600 + 120)), now: now) == "3 h 2 min")
@@ -283,14 +408,22 @@ import Testing
         #expect(SystemFormat.peakBandwidth("Apple M4 Pro") == 273)
         #expect(SystemFormat.peakBandwidth("Apple M4") == 120)
         #expect(SystemFormat.peakBandwidth("Apple M1") == 68)
+        #expect(SystemFormat.peakBandwidth("Apple M5") == 153 && SystemFormat.peakBandwidth("Apple M5 Max") == 614)
         #expect(SystemFormat.peakBandwidth("Intel Core i9") == nil)
     }
 
-    @Test func moodFollowsHeat() {
-        #expect(SystemFormat.mood(thermal: .nominal, cpuTemp: 50) == "Running cool")
-        #expect(SystemFormat.mood(thermal: .nominal, cpuTemp: 88) == "Running warm")
-        #expect(SystemFormat.mood(thermal: .fair, cpuTemp: 50) == "Running warm")
-        #expect(SystemFormat.mood(thermal: .critical, cpuTemp: 50) == "Running hot")
+    @Test func moodFollowsHeatThenLoad() {
+        func mood(_ peak: Double, cpu: Double = 5, gpu: Double = 2, _ thermal: ThermalLevel = .nominal) -> String {
+            SystemFormat.mood(thermal: thermal, peak: peak, cpu: cpu, gpu: gpu)
+        }
+        #expect(mood(50) == "Running cool")
+        #expect(mood(75) == "Taking it easy")
+        // The bug: performance cores at 94%, 70 degrees, "Running cool".
+        #expect(mood(70, cpu: 94) == "Working hard")
+        #expect(mood(50, gpu: 95) == "Working hard")
+        #expect(mood(60, cpu: 40) == "Busy")
+        #expect(mood(99) == "Running warm" && mood(50, .fair) == "Running warm")
+        #expect(mood(50, .critical) == "Running hot")
     }
 }
 
@@ -318,11 +451,14 @@ import Testing
         print("""
         chip \(chip.name) \(chip.performance)P+\(chip.efficiency)E gpu \(chip.gpuCores)
         cpu \(Int(s.cpu))% clusters \(s.clusters.map { "\($0.name) \(Int($0.active))% \($0.mhz)" })
-        gpu \(Int(s.gpu))% \(s.gpuMHz) MHz · power cpu \(s.power.cpu) gpu \(s.power.gpu) ane \(s.power.ane) dram \(s.power.dram) sys \(s.power.system)
-        temps cpu \(s.cpuTemp) gpu \(s.gpuTemp) · sensors \(update.detail?.sensors.count ?? 0) fans \(s.fanRPM)
+        gpu \(Int(s.gpu))% \(s.gpuMHz) MHz · power cpu \(s.power.cpu) gpu \(s.power.gpu) ane \(s.power.ane) dram \(s.power.dram) soc \(s.power.soc) estimated \(s.power.cpuEstimated) sys \(s.power.system)
+        temps cpu \(s.cpuTemp) peak \(s.cpuPeak) gpu \(s.gpuTemp) · sensors \(update.detail?.sensors.count ?? 0) fans \(s.fanRPM)
         mem \(SystemFormat.memory(s.memory.used)) of \(SystemFormat.memory(s.memory.total)) bw \(s.memRead + s.memWrite) traffic \(s.memTraffic.map(\.client))
         net \(s.network) disk \(String(describing: s.disk)) battery \(String(describing: update.detail?.battery))
-        processes \(processes.count) top \(processes.sorted { $0.cpu > $1.cpu }.prefix(3).map { "\($0.name) \($0.cpu)" })
+        processes \(processes.count) top \(processes.sorted { $0.cpu > $1.cpu }.prefix(3).map { "\($0.name) \($0.cpu) \($0.watts) W" })
+        watts by process \(processes.reduce(0) { $0 + $1.watts })
+        groups \(SensorGroup.groups(update.detail?.sensors ?? []).map { "\($0.place) \($0.sensors.count) avg \(Int($0.average)) hot \(Int($0.hottest))" })
+        cores \((update.detail?.sensors ?? []).filter { $0.place == .performance }.map(\.id))
         """)
     }
 }

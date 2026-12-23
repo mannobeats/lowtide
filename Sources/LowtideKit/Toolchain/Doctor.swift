@@ -25,28 +25,47 @@ public struct DoctorFix: Sendable, Hashable, Codable {
     public var command: String
 }
 
-/// One problem a check found: where it comes from and how to fix it.
+/// Where a problem is: a folder or a file, and the line that puts it there.
+public struct DoctorPlace: Sendable, Hashable, Codable {
+    /// What it belongs to, when one issue covers several things (a tool's name).
+    public var label: String?
+    public var path: String
+    /// A few words about this one: "runs", "3 times".
+    public var note: String?
+    /// `file:line` of the shell config that causes it.
+    public var source: String?
+
+    init(_ path: String, label: String? = nil, note: String? = nil, source: String? = nil) {
+        self.path = path
+        self.label = label
+        self.note = note
+        self.source = source
+    }
+}
+
+/// One problem a check found: where it comes from and how to fix it. The
+/// same problem in several places is one issue.
 public struct DoctorIssue: Sendable, Hashable, Codable, Identifiable {
     public var title: String
     public var detail: String
-    public var path: String?
-    /// `file:line` of the shell config that causes it.
-    public var source: String?
+    public var places: [DoctorPlace]
+    /// Names involved, when they are many: missing dependencies, stale shims.
+    public var names: [String]
     public var suggestion: String
     /// A command to copy and run in a terminal, when the fix is one.
     public var command: String?
     public var fix: DoctorFix?
 
-    public var id: String { "\(title)|\(path ?? "")|\(detail)" }
+    public var id: String { "\(title)|\(places.map(\.path).joined(separator: ":"))|\(detail)" }
 
-    init(_ title: String, _ detail: String, _ suggestion: String, command: String? = nil,
-         path: String? = nil, source: String? = nil, fix: DoctorFix? = nil) {
+    init(_ title: String, _ detail: String = "", _ suggestion: String = "", command: String? = nil,
+         places: [DoctorPlace] = [], names: [String] = [], fix: DoctorFix? = nil) {
         self.title = title
         self.detail = detail
         self.suggestion = suggestion
         self.command = command
-        self.path = path
-        self.source = source
+        self.places = places
+        self.names = names
         self.fix = fix
     }
 }
@@ -108,12 +127,12 @@ public enum Doctor {
         let outcome: Outcome = switch id {
         case "disk-space": diskSpace()
         case "xcode-clt": await xcodeTools()
-        case "path-login": loginPath(app: Shell.path, login: Shell.loginPath)
-        case "path-entries": pathEntries(pathDirectories())
-        case "path-order": pathOrder(pathDirectories())
-        case "path-duplicates": duplicateTools(pathDirectories())
-        case "path-links": brokenLinks(pathDirectories())
-        case "path-shims": await shims(pathDirectories())
+        case "path-login": loginPath(app: Shell.path, login: await TerminalPath.shared.value())
+        case "path-entries": pathEntries(await pathDirectories())
+        case "path-order": pathOrder(await pathDirectories())
+        case "path-duplicates": duplicateTools(await pathDirectories())
+        case "path-links": brokenLinks(await pathDirectories())
+        case "path-shims": await shims(await pathDirectories())
         case "shell-startup": await shellStartup()
         case "git-identity": await gitIdentity()
         case "ssh-permissions": sshPermissions(Paths.home.appending(path: ".ssh"))
@@ -131,29 +150,76 @@ public enum Doctor {
 
     // MARK: PATH
 
-    /// The PATH the person's terminals get (their login shell's), not the
-    /// one Lowtide extends for its own child processes.
-    static func pathDirectories() -> [String] {
-        (Shell.loginPath ?? ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+    /// The PATH the person's terminals get, read for this run of the doctor.
+    static func pathDirectories() async -> [String] {
+        (await TerminalPath.shared.value() ?? "").split(separator: ":").map(String.init)
     }
 
-    static let shellFiles = [".zshrc", ".zprofile", ".zshenv", ".profile", ".bash_profile", ".bashrc"]
+    /// Asks the shell again on the next check, so a fixed config shows.
+    public static func refreshPath() async { await TerminalPath.shared.forget() }
 
-    /// The shell config line that mentions `needle`, as `file:line`.
-    static func shellSource(_ needle: String, home: URL = Paths.home) -> String? {
-        let tilde = needle.hasPrefix(home.path) ? "~" + needle.dropFirst(home.path.count) : nil
-        for name in shellFiles {
+    /// What a login shell says its PATH is when it starts as a terminal
+    /// starts it: from the system's PATH. Handed Lowtide's own, most configs
+    /// add their folders a second time, and every one looks repeated.
+    static func readTerminalPath(shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
+                                 extra: [String] = []) async -> String? {
+        let marker = "__LOWTIDE_PATH__="
+        let arguments = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin"] + extra + [shell, "-ilc", "printf '\(marker)%s' \"$PATH\""]
+        guard let out = try? await Shell.run("/usr/bin/env", arguments, timeout: .seconds(8), quiet: false),
+              let range = out.stdout.range(of: marker, options: .backwards) else { return nil }
+        let path = out.stdout[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
+    }
+
+    private actor TerminalPath {
+        static let shared = TerminalPath()
+        private var reading: Task<String?, Never>?
+
+        func value() async -> String? {
+            if reading == nil { reading = Task { await Doctor.readTerminalPath() } }
+            return await reading?.value
+        }
+
+        func forget() { reading = nil }
+    }
+
+    /// In the order a login shell reads them.
+    static let shellFiles = [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"]
+
+    /// The shell config lines that name `folder`, as `file:line`, in the
+    /// order the shell reads them (`brew shellenv` adds its own folder).
+    static func shellSources(_ folder: String, home: URL = Paths.home) -> [String] {
+        var spellings = [folder]
+        if folder.hasPrefix(home.path + "/") {
+            let rest = folder.dropFirst(home.path.count)
+            spellings += ["~\(rest)", "$HOME\(rest)", "${HOME}\(rest)", "\"$HOME\"\(rest)"]
+        }
+        return shellFiles.flatMap { name -> [String] in
             let file = home.appending(path: name)
-            guard let contents = try? String(contentsOf: file, encoding: .utf8) else { continue }
-            let lines = contents.split(separator: "\n", omittingEmptySubsequences: false)
-            if let index = lines.firstIndex(where: { line in
-                !line.trimmingCharacters(in: .whitespaces).hasPrefix("#")
-                    && (line.contains(needle) || tilde.map { line.contains($0) } == true)
-            }) {
+            guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+            return contents.split(separator: "\n", omittingEmptySubsequences: false).enumerated().compactMap { index, line in
+                guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("#"),
+                      spellings.contains(where: { names(line, folder: $0) || (line.contains("shellenv") && names(line, folder: "\($0)/brew")) }) else { return nil }
                 return "\(file.path):\(index + 1)"
             }
         }
-        return nil
+    }
+
+    /// Whether `line` names exactly this folder, not one inside it
+    /// (`/usr/bin` in `/usr/bin/env`) or one that ends the same way
+    /// (`/bin` in `/usr/bin`).
+    static func names(_ line: Substring, folder: String) -> Bool {
+        func part(_ c: Character) -> Bool { c.isLetter || c.isNumber || "/._-~".contains(c) }
+        var from = line.startIndex
+        while let hit = line.range(of: folder, range: from..<line.endIndex) {
+            let before = hit.lowerBound > line.startIndex ? line[line.index(before: hit.lowerBound)] : " "
+            var after = hit.upperBound
+            if after < line.endIndex, line[after] == "/" { after = line.index(after: after) }
+            let next = after < line.endIndex ? line[after] : " "
+            if !part(before), before != "}", !part(next) { return true }
+            from = line.index(after: hit.lowerBound)
+        }
+        return false
     }
 
     /// Folders Lowtide adds to its own PATH that the login shell doesn't
@@ -161,26 +227,28 @@ public enum Doctor {
     static func loginPath(app: String, login: String?, executables: (String) -> [String] = executables(in:)) -> Outcome {
         guard let login else {
             return Outcome(status: .warn, summary: "Couldn't read your login shell's PATH", issues: [DoctorIssue(
-                "Your shell didn't answer in time",
-                "Lowtide asks your login shell for its PATH at launch. It took over 4 s or printed nothing, so Lowtide uses a standard PATH and may find different tools than your terminal does.",
-                "Look for a prompt or a slow network call in your shell config; the Shell startup time check below shows how long it takes.")])
+                "Your shell didn't answer in time", "Lowtide uses a standard PATH instead, and may find other tools than your terminal.",
+                "Look for a prompt or a slow network call in your shell config.")])
         }
         let loginDirectories = Set(login.split(separator: ":").map(String.init))
         let loginTools = Set(loginDirectories.flatMap(executables))
-        var issues: [DoctorIssue] = []
+        var places: [DoctorPlace] = []
+        var folders: [String] = []
+        var names: Set<String> = []
         for directory in app.split(separator: ":").map(String.init) where !loginDirectories.contains(directory) {
             let onlyHere = executables(directory).filter { !loginTools.contains($0) }.sorted()
             guard !onlyHere.isEmpty else { continue }
-            let shown = onlyHere.prefix(8).joined(separator: ", ") + (onlyHere.count > 8 ? " and \(onlyHere.count - 8) more" : "")
-            let folder = Paths.tilde(directory).replacingOccurrences(of: "~", with: "$HOME")
-            issues.append(DoctorIssue(
-                "\(Format.count(onlyHere.count, "tool")) only Lowtide finds", shown,
-                "This folder isn't on your terminal's PATH, so typing these there says \"command not found\". Add it to ~/.zprofile.",
-                command: "echo 'export PATH=\"\(folder):$PATH\"' >> ~/.zprofile", path: directory))
+            places.append(DoctorPlace(directory, note: ToolList.names(onlyHere, limit: 3)))
+            folders.append(Paths.tilde(directory).replacingOccurrences(of: "~", with: "$HOME"))
+            names.formUnion(onlyHere)
         }
         let count = login.split(separator: ":").count
-        if issues.isEmpty { return .pass("Same tools as your terminal, \(count) folders") }
-        return Outcome(status: .warn, summary: "\(Format.count(issues.count, "folder")) missing from your terminal", issues: issues)
+        if places.isEmpty { return .pass("Same tools as your terminal, \(count) folders") }
+        return Outcome(status: .warn, summary: "\(Format.count(places.count, "folder")) missing from your terminal", issues: [DoctorIssue(
+            "\(Format.count(names.count, "tool")) your terminal can't find",
+            places.count == 1 ? "Their folder isn't on its PATH." : "Their folders aren't on its PATH.",
+            "This adds \(places.count == 1 ? "it" : "them").",
+            command: "echo 'export PATH=\"\(folders.joined(separator: ":")):$PATH\"' >> ~/.zprofile", places: places)])
     }
 
     static func executables(in directory: String) -> [String] {
@@ -216,29 +284,80 @@ public enum Doctor {
         return sources
     }
 
-    static func pathEntries(_ directories: [String], exists: (String) -> Bool = { isDirectory($0) },
+    static func pathEntries(_ directories: [String], home: URL = Paths.home, exists: (String) -> Bool = { isDirectory($0) },
                             systemSources: [String: String] = systemPathSources()) -> Outcome {
+        var times: [String: Int] = [:]
+        for directory in directories { times[directory, default: 0] += 1 }
         var seen: Set<String> = []
+        let unique = directories.filter { seen.insert($0).inserted }
+        let repeated = unique.filter { times[$0, default: 0] > 1 }.map { directory in
+            // The first line that adds it is the one to keep; blame the next.
+            let lines = shellSources(directory, home: home)
+            let extra = lines.count > 1 || systemSources[directory] != nil ? lines.last : nil
+            return DoctorPlace(directory, note: "\(times[directory, default: 0]) times", source: extra)
+        }
+        let gone = unique.filter { !exists($0) && !isAppleManaged($0) }
+        let yours = gone.filter { systemSources[$0] == nil }
+            .map { DoctorPlace($0, source: shellSources($0, home: home).first) }
+        let everyone = gone.compactMap { directory in systemSources[directory].map { DoctorPlace(directory, note: "added by \($0)") } }
+
         var issues: [DoctorIssue] = []
-        for directory in directories {
-            if !seen.insert(directory).inserted {
-                issues.append(DoctorIssue(
-                    "Duplicate PATH entry", "This folder appears more than once, so every command lookup checks it twice.",
-                    "Remove the repeated export from your shell config.", path: directory, source: shellSource(directory)))
-            } else if !exists(directory), !isAppleManaged(directory) {
-                if let file = systemSources[directory] {
-                    issues.append(DoctorIssue(
-                        "PATH folder doesn't exist", "\(file) adds it for every user; the tool that installed it was probably removed.",
-                        "Remove \(file) if you no longer use that tool (it needs your password).", path: directory))
-                } else {
-                    issues.append(DoctorIssue(
-                        "PATH folder doesn't exist", "A tool was probably uninstalled but its PATH line was left behind.",
-                        "Remove this entry from your shell config.", path: directory, source: shellSource(directory)))
-                }
-            }
+        if !repeated.isEmpty {
+            issues.append(DoctorIssue("\(Format.count(repeated.count, "folder")) listed more than once",
+                                      "Harmless, but each command lookup checks them again.",
+                                      "Remove the repeated line from your shell config.", places: repeated))
+        }
+        if !yours.isEmpty {
+            issues.append(DoctorIssue("\(Format.count(yours.count, "folder")) that \(yours.count == 1 ? "doesn't" : "don't") exist",
+                                      "Usually left behind by a tool you uninstalled.",
+                                      "Remove \(yours.count == 1 ? "it" : "them") from your shell config.", places: yours))
+        }
+        if !everyone.isEmpty {
+            issues.append(DoctorIssue("\(Format.count(everyone.count, "missing folder")) added for every user",
+                                      "An installer added \(everyone.count == 1 ? "it" : "them") outside your shell config.",
+                                      "If the tool is gone, remove its file in /etc/paths.d (it needs your password).", places: everyone))
         }
         if issues.isEmpty { return .pass("\(directories.count) folders, all present and unique") }
-        return Outcome(status: .warn, summary: "\(issues.count) of \(directories.count) entries need attention", issues: issues)
+        let parts = [repeated.isEmpty ? nil : "\(repeated.count) repeated", gone.isEmpty ? nil : "\(gone.count) missing"]
+        return Outcome(status: .warn, summary: parts.compactMap { $0 }.joined(separator: ", ") + " of \(Format.count(unique.count, "folder"))",
+                       issues: issues)
+    }
+
+    /// One folder of the terminal's PATH, as the map of it shows.
+    public struct PathStop: Sendable, Hashable, Identifiable {
+        public enum State: Sendable, Hashable { case fine, system, repeated, missing }
+        public var id: Int
+        public var path: String
+        /// Commands in it.
+        public var tools: Int
+        /// Of those, the ones an earlier folder already answers.
+        public var hidden: Int
+        public var state: State
+    }
+
+    /// The PATH in the order commands are looked up.
+    public static func pathMap() async -> [PathStop] {
+        await Shell.ready()
+        return pathMap(await pathDirectories(), exists: isDirectory, executables: executables(in:))
+    }
+
+    static func pathMap(_ directories: [String], exists: (String) -> Bool, executables: (String) -> [String]) -> [PathStop] {
+        var folders: Set<String> = []
+        var known: Set<String> = []
+        return directories.enumerated().compactMap { index, directory in
+            // macOS's own folders that aren't there say nothing to anyone.
+            let there = exists(directory)
+            if !there, isAppleManaged(directory) { return nil }
+            guard folders.insert(directory).inserted else {
+                return PathStop(id: index, path: directory, tools: 0, hidden: 0, state: .repeated)
+            }
+            let tools = there ? executables(directory) : []
+            let hidden = tools.filter(known.contains).count
+            known.formUnion(tools)
+            let system = isSystemDirectory(directory) || isAppleManaged(directory)
+            return PathStop(id: index, path: directory, tools: tools.count, hidden: hidden,
+                            state: !there ? .missing : system ? .system : .fine)
+        }
     }
 
     static func isDirectory(_ path: String) -> Bool {
@@ -246,17 +365,17 @@ public enum Doctor {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    static func pathOrder(_ directories: [String]) -> Outcome {
-        guard let brew = directories.firstIndex(of: "/opt/homebrew/bin") ?? directories.firstIndex(of: "/usr/local/bin") else {
+    static func pathOrder(_ directories: [String],
+                          hasBrew: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: "\($0)/brew") }) -> Outcome {
+        // `/usr/local/bin` is on every Mac's PATH; it's Homebrew's only with `brew` in it.
+        guard let brew = directories.firstIndex(where: { ["/opt/homebrew/bin", "/usr/local/bin"].contains($0) && hasBrew($0) }) else {
             return .skip("Homebrew isn't on PATH")
         }
         if let system = directories.firstIndex(of: "/usr/bin"), brew > system {
             return Outcome(status: .warn, summary: "System tools win over Homebrew's", issues: [DoctorIssue(
-                "/usr/bin comes before Homebrew",
-                "Commands like git, python3 and ruby run Apple's older copies instead of the ones Homebrew installed.",
-                "Evaluate `brew shellenv` near the top of ~/.zprofile.",
-                command: "echo 'eval \"$(\(directories[brew])/brew shellenv)\"' >> ~/.zprofile",
-                source: shellSource("/usr/bin"))])
+                "/usr/bin comes before Homebrew", "git, python3 and ruby run Apple's older copies.",
+                "Set Homebrew up near the top of ~/.zprofile.",
+                command: "echo 'eval \"$(\(directories[brew])/brew shellenv)\"' >> ~/.zprofile")])
         }
         return .pass("Homebrew tools take priority")
     }
@@ -265,16 +384,15 @@ public enum Doctor {
                               "java", "git", "docker"]
 
     static func duplicateTools(_ directories: [String]) -> Outcome {
-        let issues = commonTools.compactMap { tool -> DoctorIssue? in
-            let copies = copiesOnPath(tool, directories)
-            guard copies.count > 1 else { return nil }
-            return DoctorIssue(
-                "\(copies.count) copies of \(tool)", copies.map(Paths.tilde).joined(separator: "\n"),
-                "The first one runs. Editors, Git hooks and GUI apps with a shorter PATH may run another; uninstall the copies you don't use.",
-                command: "which -a \(tool)")
+        let doubled = commonTools.map { ($0, copiesOnPath($0, directories)) }.filter { $0.1.count > 1 }
+        guard !doubled.isEmpty else { return .pass("\(commonTools.count) common tools, one copy each") }
+        let places = doubled.flatMap { tool, copies in
+            copies.enumerated().map { DoctorPlace($1, label: tool, note: $0 == 0 ? "runs" : nil) }
         }
-        if issues.isEmpty { return .pass("\(commonTools.count) common tools each resolve to one install") }
-        return Outcome(status: .warn, summary: "\(Format.count(issues.count, "tool")) installed more than once", issues: issues)
+        return Outcome(status: .warn, summary: "\(Format.count(doubled.count, "tool")) installed more than once", issues: [DoctorIssue(
+            "\(ToolList.names(doubled.map(\.0), limit: 3)) \(doubled.count == 1 ? "has" : "have") more than one copy",
+            "Your terminal runs the first. An editor or Git hook with a shorter PATH may run another.",
+            "Uninstall the copies you don't use.", command: "which -a \(doubled.map(\.0).joined(separator: " "))", places: places)])
     }
 
     /// Distinct executables named `command` on PATH, in PATH order.
@@ -309,9 +427,8 @@ public enum Doctor {
             guard !links.isEmpty else { continue }
             let names = links.map { ($0 as NSString).lastPathComponent }
             issues.append(DoctorIssue(
-                "\(Format.count(links.count, "broken command link"))", names.joined(separator: ", "),
-                "They point at tools that were removed. Typing them gives \"command not found\" or runs something unexpected.",
-                path: directory,
+                Format.count(links.count, "broken command link"), "\(links.count == 1 ? "It points" : "They point") at tools that were removed.",
+                places: [DoctorPlace(directory)], names: names,
                 fix: DoctorFix(id: "broken-links:\(directory)", label: "Move links to Trash", command: "Move \(names.joined(separator: ", ")) to the Trash")))
         }
         if issues.isEmpty { return .pass("Every command link points at a real file") }
@@ -356,9 +473,10 @@ public enum Doctor {
             guard !broken.isEmpty else { continue }
             let command = ([manager.tool] + manager.rehash).joined(separator: " ")
             issues.append(DoctorIssue(
-                "\(Format.count(broken.count, "\(manager.tool) shim")) that don't run", broken.joined(separator: ", "),
-                "They point at a version that was removed or isn't selected. Regenerating the shims drops the stale ones; select a version for the rest.",
-                command: command, path: folder,
+                "\(Format.count(broken.count, "\(manager.tool) shim")) that \(broken.count == 1 ? "doesn't" : "don't") run",
+                "Their version was removed or isn't selected.",
+                "Regenerate the shims to drop stale ones, then select a version for the rest.",
+                command: command, places: [DoctorPlace(folder)], names: broken,
                 fix: DoctorFix(id: "rehash:\(manager.tool)", label: "Regenerate shims", command: command)))
         }
         if issues.isEmpty { return .pass("\(Format.count(total, "shim")) all resolve") }
@@ -382,8 +500,8 @@ public enum Doctor {
                 _ = try await Shell.run(shell, ["-i", "-c", "exit"], timeout: .seconds(10), quiet: false)
             } catch LowtideError.commandFailed(let message) where message.hasSuffix("timed out") {
                 return Outcome(status: .fail, summary: "\(name) took over 10 s to start", issues: [DoctorIssue(
-                    "Interactive shell hangs", "Something in your shell config waits for input or the network.",
-                    "Run it with tracing to see which line stalls.", command: "\(name) -xv -i -c exit")])
+                    "Your shell hangs at startup", "Something in its config waits for input or the network.",
+                    "Tracing shows the line that stalls.", command: "\(name) -xv -i -c exit")])
             } catch {
                 return .skip("\(shell) couldn't start: \(error.localizedDescription)")
             }
@@ -396,9 +514,8 @@ public enum Doctor {
     static func startupOutcome(name: String, milliseconds: Int) -> Outcome {
         let summary = "\(name) starts in \(milliseconds) ms"
         let advice = DoctorIssue(
-            "Slow shell startup",
-            "Every new terminal tab waits for this. Version managers (nvm), conda and oh-my-zsh plugins are the usual cause.",
-            "Profile with `zmodload zsh/zprof` at the top of ~/.zshrc and `zprof` at the bottom; switch nvm to fnm or lazy-load it.",
+            "Every new tab waits for your shell", "Usually nvm, conda or oh-my-zsh plugins.",
+            "This shows what takes the time.",
             command: "zsh -i -c 'zmodload zsh/zprof; source ~/.zshrc; zprof' | head -30")
         switch milliseconds {
         case ...400: return .pass(summary)
@@ -422,9 +539,7 @@ public enum Doctor {
         if let n, let e { return .pass("\(n) <\(e)>") }
         let missing = [n == nil ? "user.name" : nil, e == nil ? "user.email" : nil].compactMap { $0 }.joined(separator: " and ")
         return Outcome(status: .warn, summary: "\(missing) not set", issues: [DoctorIssue(
-            "Commits have no proper author",
-            "Global git \(missing) is empty, so commits fall back to your login and host name.",
-            "Set your name and email once for every repository.",
+            "Commits have no proper author", "They fall back to your login and host name.", "Set both once for every repository.",
             command: "git config --global user.name \"Your Name\" && git config --global user.email you@example.com")])
     }
 
@@ -448,17 +563,14 @@ public enum Doctor {
 
     static func sshPermissions(_ folder: URL) -> Outcome {
         guard isDirectory(folder.path) else { return .skip("No ~/.ssh folder") }
-        var problems: [String] = []
-        if let mode = mode(folder), mode & 0o777 & ~0o700 != 0 { problems.append("~/.ssh is \(String(mode & 0o777, radix: 8))") }
+        var open: [DoctorPlace] = []
+        if let mode = mode(folder), mode & 0o777 & ~0o700 != 0 { open.append(DoctorPlace(folder.path, note: String(mode & 0o777, radix: 8))) }
         for file in privateSSHFiles(folder) {
-            if let mode = mode(file), mode & 0o777 & ~0o600 != 0 {
-                problems.append("\(file.lastPathComponent) is \(String(mode & 0o777, radix: 8))")
-            }
+            if let mode = mode(file), mode & 0o777 & ~0o600 != 0 { open.append(DoctorPlace(file.path, note: String(mode & 0o777, radix: 8))) }
         }
-        if problems.isEmpty { return .pass("~/.ssh and private keys are private to you") }
-        return Outcome(status: .fail, summary: "\(Format.count(problems.count, "file")) too open", issues: [DoctorIssue(
-            "Private SSH files readable by others", problems.joined(separator: "\n"),
-            "OpenSSH refuses keys other users can read (\"UNPROTECTED PRIVATE KEY FILE\").",
+        if open.isEmpty { return .pass("Your keys are private to you") }
+        return Outcome(status: .fail, summary: "\(Format.count(open.count, "item")) too open", issues: [DoctorIssue(
+            "Private SSH files others can read", "OpenSSH refuses keys like that.", places: open,
             fix: DoctorFix(id: "ssh-permissions", label: "Fix permissions", command: "chmod 700 ~/.ssh && chmod 600 <private keys, config>"))])
     }
 
@@ -473,9 +585,8 @@ public enum Doctor {
         case 1: return .pass("Agent running, no keys loaded yet")
         default:
             return Outcome(status: .warn, summary: "No SSH agent reachable", issues: [DoctorIssue(
-                "SSH agent not running",
-                "Every connection with a passphrase-protected key asks for the passphrase again.",
-                "Add `UseKeychain yes` and `AddKeysToAgent yes` under `Host *` in ~/.ssh/config.")])
+                "SSH agent not running", "Keys with a passphrase ask for it on every connection.",
+                "Add UseKeychain yes and AddKeysToAgent yes under Host * in ~/.ssh/config.")])
         }
     }
 
@@ -486,9 +597,7 @@ public enum Doctor {
             return .pass(out.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return Outcome(status: .fail, summary: "Not installed", issues: [DoctorIssue(
-            "Command Line Tools missing",
-            "Compilers, git and make come from them; Homebrew and native npm modules fail without.",
-            "Install them with Apple's installer.", command: "xcode-select --install")])
+            "Command Line Tools missing", "Homebrew, git and compilers need them.", "Install them with Apple's installer.", command: "xcode-select --install")])
     }
 
     static func diskSpace(_ folder: URL = Paths.home) -> Outcome {
@@ -500,8 +609,7 @@ public enum Doctor {
 
     static func diskOutcome(available: Int64, total: Int64) -> Outcome {
         let summary = "\(Format.bytes(available)) free of \(Format.bytes(total))"
-        let advice = DoctorIssue("Disk almost full", "Builds, Docker and Xcode slow down or fail when the disk fills up.",
-                                 "Open Cleanup to reclaim caches and old build folders.")
+        let advice = DoctorIssue("Disk almost full", "Builds, Docker and Xcode fail when it fills up.")
         switch available * 100 / max(total, 1) {
         case ...4: return Outcome(status: .fail, summary: summary, issues: [advice])
         case ...9: return Outcome(status: .warn, summary: summary, issues: [advice])
@@ -539,10 +647,11 @@ public enum Doctor {
 
     static func brewDoctorOutcome(status: Int32, output: String) -> Outcome {
         let warnings = parseBrewDoctor(output)
-        if status == 0 || warnings.isEmpty { return .pass("Your system is ready to brew") }
+        if status == 0 { return .pass("Your system is ready to brew") }
+        // It failed without saying what's wrong (a lock, no network): that's no clean bill of health.
+        if warnings.isEmpty { return .skip("brew doctor couldn't finish") }
         let issues = warnings.map { title, detail in
-            DoctorIssue(title, detail, "Follow Homebrew's advice above; most warnings are safe to ignore if everything builds.",
-                        command: suggestedCommand(detail))
+            DoctorIssue(title.hasSuffix(":") ? String(title.dropLast()) : title, detail, command: suggestedCommand(detail))
         }
         return Outcome(status: .warn, summary: Format.count(issues.count, "warning"), issues: issues)
     }
@@ -558,20 +667,21 @@ public enum Doctor {
         return missing
     }
 
-    static func missingDependencies() async -> [String] {
-        guard let out = try? await Shell.run("brew", ["missing"], timeout: .seconds(120)) else { return [] }
+    /// Nil when Homebrew couldn't say (it exits 1 both for that and for a missing one).
+    static func missingDependencies() async -> [String]? {
+        guard let out = try? await Shell.run("brew", ["missing"], timeout: .seconds(120)),
+              out.ok || !parseBrewMissing(out.stdout).isEmpty else { return nil }
         return Array(Set(parseBrewMissing(out.stdout).values.flatMap { $0 })).sorted()
     }
 
     static func brewMissing() async -> Outcome {
         guard Shell.isAvailable("brew") else { return .skip("Homebrew isn't installed") }
-        let dependencies = await missingDependencies()
+        guard let dependencies = await missingDependencies() else { return .skip("Homebrew couldn't check") }
         if dependencies.isEmpty { return .pass("Every installed formula has its dependencies") }
         let command = "brew install \(dependencies.joined(separator: " "))"
         return Outcome(status: .fail, summary: "Broken formulae", issues: [DoctorIssue(
             dependencies.count == 1 ? "1 missing dependency" : "\(dependencies.count) missing dependencies",
-            dependencies.joined(separator: ", "), "Tools that need them crash at launch with \"Library not loaded\".",
-            command: command, fix: DoctorFix(id: "brew-missing", label: "Install them", command: command))])
+            "Tools that need them crash at launch.", command: command, names: dependencies, fix: DoctorFix(id: "brew-missing", label: "Install them", command: command))])
     }
 
     // MARK: Node, runtimes, network
@@ -589,20 +699,22 @@ public enum Doctor {
         let mode = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? 0
         if owner == getuid(), mode & 0o200 != 0 { return .pass("Installs into \(Paths.tilde(prefix))") }
         return Outcome(status: .warn, summary: "\(Paths.tilde(target)) isn't yours", issues: [DoctorIssue(
-            "Global npm installs need sudo",
-            "Running npm with sudo leaves root-owned files that break later installs.",
-            "Install Node through fnm or Homebrew, or set a user prefix.",
+            "Global npm installs need sudo", "That leaves root-owned files that break later installs.", "Set a folder of your own.",
             command: "npm config set prefix ~/.npm-global")])
     }
 
     static func runtimesEOL(_ runtimes: [LanguageRuntime]) -> Outcome {
-        let ended = runtimes.filter { $0.standing == .eol }.map { runtime in
-            DoctorIssue("\(runtime.name) \(runtime.version) no longer gets fixes",
-                        "Its release line is past end of life: security issues stay unpatched.",
-                        runtime.upgradeHint == nil ? "Upgrade to a supported release line." : "Move to a supported line with its manager.",
-                        command: runtime.upgradeHint, path: runtime.path)
+        // macOS's own copies are Apple's to patch; nobody can upgrade them.
+        let yours = runtimes.filter { !$0.isApples }
+        guard yours.contains(where: { $0.standing != .unknown }) else {
+            return .skip(yours.isEmpty ? "Only macOS's own runtimes" : "Couldn't look up support dates")
         }
-        if ended.isEmpty { return .pass("\(Format.count(runtimes.count, "runtime")) on supported release lines") }
+        let ended = yours.filter { $0.standing == .eol }.map { runtime in
+            DoctorIssue("\(runtime.name) \(runtime.version) no longer gets fixes", "Security issues in it stay unpatched.",
+                        "Move to a supported release.", command: runtime.upgradeHint, places: [DoctorPlace(runtime.path)])
+        }
+        let known = yours.filter { $0.standing != .unknown }.count
+        if ended.isEmpty { return .pass("\(Format.count(known, "runtime")) on supported releases") }
         return Outcome(status: .warn, summary: "\(ended.count) past end of life", issues: ended)
     }
 
@@ -632,8 +744,8 @@ public enum Doctor {
             return .pass("\(results.count) registries reachable, slowest \(results.map(\.2).max() ?? 0) ms")
         }
         return Outcome(status: .fail, summary: "\(down.joined(separator: ", ")) unreachable", issues: [DoctorIssue(
-            "Registry unreachable", down.joined(separator: ", "),
-            "Updates and installs from these will fail. Check VPN, proxy (HTTPS_PROXY) or DNS settings.")])
+            "\(ToolList.names(down, limit: 3)) can't be reached", "Installs and updates from there will fail.",
+            "Check your VPN, proxy or DNS.")])
     }
 
     // MARK: Fixes
@@ -644,7 +756,7 @@ public enum Doctor {
         if id.hasPrefix("broken-links:") {
             let directory = String(id.dropFirst("broken-links:".count))
             // Only folders on PATH, and only links still broken now.
-            guard pathDirectories().contains(directory), !isSystemDirectory(directory) else {
+            guard await pathDirectories().contains(directory), !isSystemDirectory(directory) else {
                 throw LowtideError.denied("Not a PATH folder")
             }
             let links = brokenLinks(in: directory)
@@ -667,7 +779,7 @@ public enum Doctor {
             for file in files { try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
             return "Secured ~/.ssh and \(Format.count(files.count, "file"))"
         case "brew-missing":
-            let dependencies = await missingDependencies()
+            guard let dependencies = await missingDependencies() else { throw LowtideError.commandFailed("Homebrew couldn't check its formulae") }
             guard !dependencies.isEmpty else { return "Nothing missing" }
             try await ToolLock.shared.with("brew") {
                 _ = try await ToolCommand.stream(Invocation("brew", ["install"] + dependencies)) { _ in }
@@ -697,5 +809,17 @@ public enum Doctor {
             return
         }
         try await ToolCommand.output("/usr/bin/open", ["-t", file])
+    }
+}
+
+/// Names in a sentence: "node, npm and 2 others".
+public enum ToolList {
+    public static func names(_ names: [String], limit: Int = 2) -> String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        case ...limit: names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        default: "\(names.prefix(limit).joined(separator: ", ")) and \(Format.count(names.count - limit, "other"))"
+        }
     }
 }

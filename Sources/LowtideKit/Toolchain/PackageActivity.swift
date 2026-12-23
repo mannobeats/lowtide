@@ -64,3 +64,46 @@ public enum PackageActivity {
         try await database.execute("DELETE FROM activity_log")
     }
 }
+
+/// Operations that ran together, told as one: "Updated 12 packages".
+public struct ActivityBatch: Sendable, Identifiable, Hashable {
+    /// Newest first.
+    public var entries: [ActivityEntry]
+    public var id: String { entries[0].id }
+    public var action: String { entries[0].action }
+    public var sourceName: String { entries[0].sourceName }
+    public var succeeded: Bool { entries[0].succeeded }
+    public var at: Date { entries[0].createdAt }
+
+    /// What happened, in the past tense, with the version for a single one.
+    public var title: String {
+        let what = entries.count == 1 ? entries[0].itemName : Format.count(entries.count, "package")
+        return switch action.lowercased() {
+        case "update": succeeded ? "Updated \(what)" : "Couldn't update \(what)"
+        case "uninstall", "remove": succeeded ? "Removed \(what)" : "Couldn't remove \(what)"
+        case "install": succeeded ? "Installed \(what)" : "Couldn't install \(what)"
+        default: "\(action.prefix(1).uppercased() + action.dropFirst()) \(what)" + (succeeded ? "" : " failed")
+        }
+    }
+
+    /// The version step for one package, names for several.
+    public var detail: String? {
+        if entries.count > 1 { return ToolList.names(entries.map(\.itemName), limit: 4) }
+        guard let from = entries[0].previousVersion, let to = entries[0].resultingVersion, from != to else { return nil }
+        return "\(from) → \(to)"
+    }
+
+    /// Neighbors with the same manager, action and result, minutes apart, join up.
+    public static func group(_ entries: [ActivityEntry], within gap: TimeInterval = 600) -> [ActivityBatch] {
+        var batches: [ActivityBatch] = []
+        for entry in entries {
+            if let last = batches.last?.entries.last, last.action == entry.action, last.sourceName == entry.sourceName,
+               last.succeeded == entry.succeeded, abs(last.createdAt.timeIntervalSince(entry.createdAt)) <= gap {
+                batches[batches.count - 1].entries.append(entry)
+            } else {
+                batches.append(ActivityBatch(entries: [entry]))
+            }
+        }
+        return batches
+    }
+}

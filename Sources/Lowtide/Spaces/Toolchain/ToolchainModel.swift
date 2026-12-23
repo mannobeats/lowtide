@@ -17,10 +17,18 @@ final class ToolchainModel {
     }
 
     /// Package managers found on this Mac, in registry order.
-    private(set) var sources: [PackageSourceInfo] = []
+    private(set) var sources: [PackageSourceInfo] = [] { didSet { arrange() } }
     private(set) var sourcesLoaded = false
     private(set) var scans: [String: Scan] = [:]
-    private(set) var activity: [ActivityEntry] = []
+    /// Everything installed, across managers, by name.
+    private(set) var items: [InventoryItem] = []
+    /// Command-line tools with an update (outdated, not pinned). App Store
+    /// apps and app casks are app updates: Apps › Updates owns them.
+    private(set) var toolUpdates: [InventoryItem] = []
+    /// When every manager was last asked.
+    private(set) var lastScan: Date?
+    private(set) var activity: [ActivityEntry] = [] { didSet { batches = ActivityBatch.group(activity) } }
+    private(set) var batches: [ActivityBatch] = []
     private(set) var activityLoaded = false
     /// The package manager Inventory shows; nil for everything. Remembered,
     /// like each space's last page.
@@ -42,18 +50,13 @@ final class ToolchainModel {
 
     // MARK: Derived
 
-    /// Command-line tool updates waiting (outdated, not pinned). App Store
-    /// apps and app casks are app updates: Apps › Updates owns them.
     var toolUpdateCount: Int { toolUpdates.count }
 
-    var toolUpdates: [InventoryItem] {
-        items.filter { $0.package.needsUpdate && $0.itemType != .app }
-    }
-
-    /// Everything installed, across managers, by name.
-    var items: [InventoryItem] {
-        sources.flatMap { source in (scans[source.id]?.packages ?? []).map { InventoryItem(package: $0, source: source) } }
+    /// Sorted once per answer, not once per look.
+    private func arrange() {
+        items = sources.flatMap { source in (scans[source.id]?.packages ?? []).map { InventoryItem(package: $0, source: source) } }
             .sorted { $0.package.name.localizedCaseInsensitiveCompare($1.package.name) == .orderedAscending }
+        toolUpdates = items.filter { $0.package.needsUpdate && $0.itemType != .app }
     }
 
     /// Packages whose latest version couldn't be found (offline, private).
@@ -63,8 +66,6 @@ final class ToolchainModel {
 
     /// No answer from any manager yet (first launch, no cache).
     var isLoading: Bool { !sourcesLoaded || (scans.values.contains { $0.loading } && scans.values.allSatisfy { $0.packages == nil }) }
-
-    var lastScan: Date? { scans.values.compactMap(\.updatedAt).max() }
 
     func info(_ id: String) -> PackageSourceInfo? { sources.first { $0.id == id } }
 
@@ -80,6 +81,7 @@ final class ToolchainModel {
         guard scanTask == nil, !sourcesLoaded else { return }
         let cached = JSONStore.load([String: Cached].self, from: Self.cacheFile) ?? [:]
         for (id, entry) in cached { scans[id] = Scan(packages: entry.packages, updatedAt: entry.at) }
+        lastScan = cached.values.map(\.at).min()
         scan(force: false)
         Task { await loadActivity() }
     }
@@ -103,10 +105,10 @@ final class ToolchainModel {
             await Shell.ready()
             let found = await Task.detached { PackageSources.all.filter { $0.isAvailable() }.map(\.info) }.value
             guard !Task.isCancelled else { return }
-            sources = found
-            sourcesLoaded = true
             for id in scans.keys where !found.contains(where: { $0.id == id }) { scans[id] = nil }
             for source in found { scans[source.id, default: Scan()].loading = true }
+            sources = found
+            sourcesLoaded = true
             // Each scan lands on the main actor itself rather than passing a
             // (String, Result) through the group: in optimized builds that
             // tuple arrived uninitialized (AddressSanitizer caught it).
@@ -123,6 +125,8 @@ final class ToolchainModel {
                     }
                 }
             }
+            guard !Task.isCancelled else { return }
+            lastScan = .now
             saveCache()
         }
     }
@@ -140,6 +144,7 @@ final class ToolchainModel {
 
     private func land(_ id: String, _ result: Result<[ToolPackage], Error>) {
         withAnimation(Motion.base) {
+            defer { arrange() }
             switch result {
             case .success(let packages):
                 scans[id] = Scan(packages: packages, updatedAt: .now)

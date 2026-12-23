@@ -7,15 +7,39 @@ import CoreText
 public struct WidgetBitmap: Equatable, @unchecked Sendable {
     // @unchecked: CGImage is immutable and thread-safe.
     public let image: CGImage
-    /// Straight (not premultiplied) RGBA, top row first.
-    public let rgba: [UInt8]
+    /// The image's own bytes, for telling two apart.
+    private let bytes: Data
     public let width: Int
     public let height: Int
     public let scale: Double
     public let template: Bool
 
+    init?(image: CGImage, scale: Double, template: Bool) {
+        guard let bytes = image.dataProvider?.data as Data? else { return nil }
+        self.image = image
+        self.bytes = bytes
+        width = image.width
+        height = image.height
+        self.scale = scale
+        self.template = template
+    }
+
     public static func == (a: WidgetBitmap, b: WidgetBitmap) -> Bool {
-        a.width == b.width && a.height == b.height && a.template == b.template && a.rgba == b.rgba
+        a.width == b.width && a.height == b.height && a.template == b.template && a.bytes == b.bytes
+    }
+
+    /// Straight (not premultiplied) RGBA, top row first.
+    var rgba: [UInt8] {
+        let source = [UInt8](bytes)
+        var out: [UInt8] = []
+        out.reserveCapacity(width * height * 4)
+        for row in 0..<height { out += source[(row * image.bytesPerRow)..<(row * image.bytesPerRow + width * 4)] }
+        for px in stride(from: 0, to: out.count, by: 4) {
+            let a = Int(out[px + 3])
+            guard a > 0, a < 255 else { continue }
+            for c in 0..<3 { out[px + c] = UInt8(min((Int(out[px + c]) * 255 + a / 2) / a, 255)) }
+        }
+        return out
     }
 
     /// The image's size in points.
@@ -24,9 +48,9 @@ public struct WidgetBitmap: Equatable, @unchecked Sendable {
 
 /// Draws the widgets as one image with CoreGraphics and CoreText. In Mono
 /// only coverage matters: macOS tints a template image for the menu bar
-/// under it, so partial alpha reads as the secondary text colour. A coloured
+/// under it, so partial alpha reads as the secondary text color. A colored
 /// strip can't be a template, so it is drawn for the bar's actual
-/// appearance: neutral ink in the menu bar's text colour, data in colours
+/// appearance: neutral ink in the menu bar's text color, data in colors
 /// tuned for a dark or a light bar.
 ///
 /// Every widget has a fixed width, measured from its widest possible value
@@ -45,8 +69,13 @@ public enum WidgetRenderer {
         }
     }
 
+    // CoreText fonts are immutable, and so safe to share.
+    private nonisolated(unsafe) static let fonts = Fonts()
+    private static let ratesWidth = widest(WidgetText.rates, fonts.speed)
+    private static let percentWidth = widest(WidgetText.percents, fonts.battery)
+
     private static func line(_ text: String, _ font: CTFont) -> CTLine {
-        // Text takes the context's fill colour, like every other mark.
+        // Text takes the context's fill color, like every other mark.
         let attributes: [CFString: Any] = [kCTFontAttributeName: font, kCTForegroundColorFromContextAttributeName: true]
         return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes as [NSAttributedString.Key: Any]))
     }
@@ -71,18 +100,17 @@ public enum WidgetRenderer {
             return beside + n * WidgetLayout.coreWidth + (n - 1) + group
         case .chart, .traffic: return beside + WidgetLayout.chartWidth
         case .ring: return beside + WidgetLayout.ringWidth
-        case .speed: return (WidgetLayout.arrowWidth + 2.5 + widest(WidgetText.rates, fonts.speed)).rounded(.up)
-        case .battery: return (widest(WidgetText.percents, fonts.battery) + 3 + WidgetLayout.batteryWidth).rounded(.up)
+        case .speed: return (WidgetLayout.arrowWidth + 2.5 + ratesWidth).rounded(.up)
+        case .battery: return (percentWidth + 3 + WidgetLayout.batteryWidth).rounded(.up)
         }
     }
 
     /// The width of one widget in points (fixed whatever its value).
-    public static func width(of piece: WidgetPiece) -> Double { width(piece, Fonts()) }
+    public static func width(of piece: WidgetPiece) -> Double { width(piece, fonts) }
 
     /// All pieces side by side, a gap apart, for a dark or light menu bar;
-    /// a template when none of them has colour. nil when nothing is shown.
+    /// a template when none of them has color. nil when nothing is shown.
     public static func strip(_ pieces: [(WidgetPiece, WidgetTone)], dark: Bool, scale: Double = 2) -> WidgetBitmap? {
-        let fonts = Fonts()
         let widths = pieces.map { width($0.0, fonts) }
         let (starts, total) = WidgetLayout.layout(widths)
         let template = pieces.allSatisfy { $0.1 == .ink }
@@ -122,7 +150,7 @@ public enum WidgetRenderer {
             ink(1)
         }
 
-        /// Labels, tracks and baselines: the menu bar's own text colour, or
+        /// Labels, tracks and baselines: the menu bar's own text color, or
         /// black for a template, where only coverage counts.
         var inkColor: ([UInt8], Double) {
             if template { return ([0, 0, 0], 1) }
@@ -192,7 +220,7 @@ public enum WidgetRenderer {
             if area(points, base: base) { ctx.fillPath() }
         }
 
-        /// Fills the current path, each sample's column in its own colour.
+        /// Fills the current path, each sample's column in its own color.
         func fillColumns(_ points: [(Double, Double)], _ colors: [[UInt8]?], alpha: Double) {
             ctx.saveGState()
             ctx.clip()
@@ -207,7 +235,7 @@ public enum WidgetRenderer {
             ctx.restoreGState()
         }
 
-        /// A sparkline, its area and line coloured per sample.
+        /// A sparkline, its area and line colored per sample.
         func chart(_ points: [(Double, Double)], _ colors: [[UInt8]?]) {
             if area(points, base: 1.5) { fillColumns(points, colors, alpha: 0.3) }
             if points.count >= 2 {
@@ -219,20 +247,7 @@ public enum WidgetRenderer {
         }
 
         func finish() -> WidgetBitmap? {
-            guard let image = ctx.makeImage(), let data = ctx.data else { return nil }
-            let rowBytes = ctx.bytesPerRow
-            var rgba = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
-            for row in 0..<pixelHeight {
-                for col in 0..<(pixelWidth * 4) { rgba[row * pixelWidth * 4 + col] = bytes[row * rowBytes + col] }
-            }
-            // CoreGraphics premultiplies; straight RGBA does not.
-            for px in stride(from: 0, to: rgba.count, by: 4) {
-                let a = Int(rgba[px + 3])
-                guard a > 0, a < 255 else { continue }
-                for c in 0..<3 { rgba[px + c] = UInt8(min((Int(rgba[px + c]) * 255 + a / 2) / a, 255)) }
-            }
-            return WidgetBitmap(image: image, rgba: rgba, width: pixelWidth, height: pixelHeight, scale: scale, template: template)
+            ctx.makeImage().flatMap { WidgetBitmap(image: $0, scale: scale, template: template) }
         }
     }
 
@@ -264,7 +279,7 @@ public enum WidgetRenderer {
         p.strokeLine([(cx - head, back), (cx, tip), (cx + head, back)], width: 1.15)
     }
 
-    /// Download and upload: ink, or their colour pair.
+    /// Download and upload: ink, or their color pair.
     private static func trafficColors(_ p: Painter, _ tone: WidgetTone) -> ([UInt8]?, [UInt8]?) {
         tone == .ink ? (nil, nil) : (WidgetSwatch.blue.on(dark: p.dark), WidgetSwatch.pink.on(dark: p.dark))
     }

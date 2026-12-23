@@ -87,11 +87,13 @@ public struct MacRecipe: Codable, Sendable, Hashable {
     public var sections: [RecipeSection]
     public var hosts: [RecipeHost]?
     public var settings: RecipeSettings?
+    /// Sections that couldn't be read: what they hold is unknown, not nothing.
+    public var unread: [String]?
 
     public var created: Date { Date(timeIntervalSince1970: Double(createdAt) / 1000) }
 
     public init(machine: Machine, sections: [RecipeSection], hosts: [RecipeHost]? = nil, settings: RecipeSettings? = nil,
-                createdAt: Date = .now) {
+                unread: [String]? = nil, createdAt: Date = .now) {
         format = Self.format
         version = 1
         self.createdAt = Int(createdAt.timeIntervalSince1970 * 1000)
@@ -99,6 +101,7 @@ public struct MacRecipe: Codable, Sendable, Hashable {
         self.sections = sections
         self.hosts = hosts
         self.settings = settings
+        self.unread = unread
     }
 
     /// Every section, with the hosts and settings as sections too.
@@ -166,7 +169,8 @@ public struct MacRecipe: Codable, Sendable, Hashable {
         let mine = Dictionary(allSections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let theirs = other.allSections
         let ids = theirs.map(\.id) + allSections.map(\.id).filter { id in !theirs.contains { $0.id == id } }
-        return ids.compactMap { id in
+        let unknown = Set((unread ?? []) + (other.unread ?? []))
+        return ids.filter { !unknown.contains($0) }.compactMap { id in
             let here = mine[id]
             let there = theirs.first { $0.id == id }
             let hereItems = Dictionary((here?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -187,6 +191,14 @@ public struct MacRecipe: Codable, Sendable, Hashable {
     }
 
     // MARK: Setup script
+
+    /// Whether the setup script can install an item: hosts, themes,
+    /// runtimes and Go binaries are set up by hand.
+    public static func installs(_ item: RecipeItem) -> Bool {
+        guard let colon = item.id.firstIndex(of: ":") else { return false }
+        let kind = String(item.id[..<colon])
+        return steps.contains { $0.kind == kind } && installable(kind: kind, key: String(item.id[item.id.index(after: colon)...]))
+    }
 
     /// `(kind, label, tool, install)`: `install` runs once per item with `$p` set.
     static let steps: [(kind: String, label: String, tool: String, install: String)] = [

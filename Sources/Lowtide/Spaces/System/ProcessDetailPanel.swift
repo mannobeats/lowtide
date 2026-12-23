@@ -1,16 +1,16 @@
 import LowtideKit
 import SwiftUI
 
-/// One process in depth, beside the table: right now, since it started,
-/// its family and signature, its connections and where it runs from.
+/// One process or app in depth, beside the table: right now, since it
+/// started, its family and signature, its connections and where it runs
+/// from.
 struct ProcessDetailPanel: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
-    let process: ProcessRow
+    let node: ProcessNode
     let history: [Double]
     let onClose: () -> Void
     let onSelect: (Int32) -> Void
-    let onEnd: (ProcessControl.Mode) -> Void
+    let onEnd: (ProcessControl.Mode, [ProcessNode]) -> Void
     @State private var detail: ProcessDetail?
 
     private static let started: DateFormatter = {
@@ -19,16 +19,24 @@ struct ProcessDetailPanel: View {
         return f
     }()
 
+    private var isGroup: Bool { node.children != nil }
+
     var body: some View {
-        let p = process
         VStack(spacing: 0) {
             HStack(spacing: Space.md) {
-                ProcessIcon(app: p.app, size: 40)
+                if node.system {
+                    Image(systemName: "apple.logo").font(.ui(.xxl)).foregroundStyle(palette.ink2.color).frame(width: 40, height: 40)
+                } else {
+                    ProcessIcon(app: node.icon, size: 40)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(p.name).font(.ui(.lg, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(node.name.masked).font(.ui(.lg, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1)
                         .textSelection(.enabled)
-                    Text("\(p.kind) · PID \(p.pid)\(detail.map { " · \(privacy ? "•••" : $0.user)" } ?? "")")
-                        .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(isGroup ? "\(node.members.count) processes" : "\(node.process.kind) · \(String(node.process.pid))")
+                        if let user = detail?.user, !isGroup { Text("·"); Text(user).privacyBlur() }
+                    }
+                    .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 IconButton("xmark", help: "Close", action: onClose)
@@ -38,16 +46,10 @@ struct ProcessDetailPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    section("Right now", first: true) {
-                        Sparkline(values: history, maxValue: max(100, history.max() ?? 0))
-                            .frame(height: 32)
-                        fact("CPU", String(format: "%.1f%%", p.cpu))
-                        fact("GPU", p.gpu >= 0.1 ? String(format: "%.1f%%", p.gpu) : "–")
-                        fact("Memory", SystemFormat.memory(p.memory))
-                        fact("Power", p.watts >= 0.01 ? SystemFormat.watts(p.watts) : "–")
-                        fact("Disk", p.diskRate >= 1024 ? SystemFormat.rate(p.diskRate) : "–")
-                    }
-                    if let d = detail {
+                    rightNow
+                    if isGroup {
+                        members
+                    } else if let d = detail, d.pid == node.process.pid {
                         sinceStarted(d)
                         family(d)
                         if !d.connections.isEmpty { connections(d) }
@@ -57,48 +59,93 @@ struct ProcessDetailPanel: View {
             }
             .scrollContentBackground(.hidden)
 
-            HStack(spacing: Space.sm) {
-                if let path = p.app ?? p.path {
-                    Button {
-                        Files.reveal([path])
-                    } label: { Label("Show in Finder", systemImage: "folder") }
-                        .buttonStyle(.lowtide(.secondary, size: .small))
-                }
-                Spacer(minLength: 0)
-                if p.userOwned {
-                    Button("Quit") { onEnd(.quit) }.buttonStyle(.lowtide(.secondary, size: .small))
-                    if !(detail?.children.isEmpty ?? true) {
-                        Button("Quit with Children") { onEnd(.quitTree) }.buttonStyle(.lowtide(.secondary, size: .small))
-                            .help("Quit it and every process it started")
-                    }
-                    Button("Force Quit") { onEnd(.forceQuit) }.buttonStyle(.lowtide(.destructive, size: .small))
-                }
-            }
-            .padding(.horizontal, Space.lg)
-            .padding(.vertical, Space.md)
-            .hairline(.top)
+            if node.owned, !node.system { actions }
         }
         .background(palette.bg.color)
-        .task(id: p.pid) {
+        .task(id: node.process.pid) {
             detail = nil
             while !Task.isCancelled {
-                let next = await ProcessTable.detail(p.pid)
+                let next = await ProcessTable.detail(node.process.pid, known: detail)
                 if !Task.isCancelled, next != detail { detail = next }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
     }
 
+    private var actions: some View {
+        HStack(spacing: Space.sm) {
+            if let path = node.icon ?? node.process.path {
+                IconButton("folder", help: "Show in Finder") { Files.reveal([path]) }
+            }
+            Spacer(minLength: 0)
+            if !isGroup, !(detail?.children.isEmpty ?? true), !ProcessControl.isRunningApp(node.process.pid) {
+                Button("Quit All") { onEnd(.quitTree, [node]) }.buttonStyle(.lowtide(.secondary, size: .small))
+                    .help("Quit it and every process it started")
+            }
+            Button("Quit") { onEnd(.quit, [node]) }.buttonStyle(.lowtide(.secondary, size: .small))
+            Button("Force Quit") { onEnd(.forceQuit, [node]) }.buttonStyle(.lowtide(.destructive, size: .small))
+        }
+        .padding(.horizontal, Space.lg)
+        .padding(.vertical, Space.md)
+        .hairline(.top)
+    }
+
+    private var rightNow: some View {
+        section("Right now", first: true) {
+            Sparkline(values: history, maxValue: max(100, history.max() ?? 0))
+                .frame(height: 44)
+                .overlay(alignment: .bottom) { Hairline() }
+                .help("CPU over the last two minutes")
+                .padding(.bottom, Space.sm)
+            HStack(alignment: .top, spacing: 0) {
+                figure("CPU", String(format: "%.1f%%", node.cpu))
+                figure("Memory", SystemFormat.memory(node.memory))
+                figure("Power", node.watts >= 0.005 ? SystemFormat.watts(node.watts) : "–")
+            }
+            if node.gpu >= 0.05 { fact("GPU", String(format: "%.1f%%", node.gpu)) }
+            if node.diskRate >= 1024 { fact("Disk", SystemFormat.rate(node.diskRate)) }
+        }
+    }
+
+    private func figure(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.title(.lg)).monospacedDigit().foregroundStyle(palette.ink.color).lineLimit(1).minimumScaleFactor(0.8)
+            Text(label).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.xs)
+    }
+
+    private var members: some View {
+        section("Processes") {
+            VStack(spacing: 0) {
+                ForEach(node.children?.prefix(40) ?? []) { child in
+                    ChildRow(name: child.name, value: child.cpu >= 0.05 ? String(format: "%.1f%%", child.cpu) : "–") {
+                        onSelect(child.process.pid)
+                    }
+                }
+                if node.members.count > 40 {
+                    Text("and \(node.members.count - 40) more").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
+            }
+            .padding(.horizontal, -6)
+        }
+    }
+
     private func sinceStarted(_ d: ProcessDetail) -> some View {
         section("Since it started") {
-            fact("Running for", "\(SystemFormat.running(since: d.started)), since \(Self.started.string(from: d.started))")
+            fact("Running for", SystemFormat.running(since: d.started))
+                .help("Since \(Self.started.string(from: d.started))")
             fact("CPU time", SystemFormat.cpuTime(d.cpuSeconds))
             if d.gpuSeconds > 0.01 { fact("GPU time", SystemFormat.cpuTime(d.gpuSeconds)) }
             fact("Peak memory", SystemFormat.memory(d.peakMemory))
             fact("Read from disk", LowtideFormat.bytes(d.diskRead))
             fact("Written to disk", LowtideFormat.bytes(d.diskWritten))
             if let threads = d.threads { fact("Threads", threads.formatted()) }
-            if let ipc = d.ipc { fact("Efficiency", String(format: "%.2f instructions per cycle", ipc)) }
+            if let ipc = d.ipc {
+                fact("Instructions per cycle", String(format: "%.2f", ipc)).help("Higher means it gets more done per tick of the clock")
+            }
         }
     }
 
@@ -108,10 +155,10 @@ struct ProcessDetailPanel: View {
                 HStack {
                     Text("Started by").foregroundStyle(palette.ink3.color)
                     Spacer()
-                    Button("\(parent.name) · \(parent.pid)") { onSelect(parent.pid) }
+                    Button(parent.name.masked) { onSelect(parent.pid) }
                         .buttonStyle(.plain)
                         .foregroundStyle(palette.brand.color)
-                        .help("Show \(parent.name)")
+                        .help("Process \(String(parent.pid))")
                 }
                 .font(.ui(.xs))
                 .padding(.vertical, Space.xs)
@@ -126,10 +173,10 @@ struct ProcessDetailPanel: View {
             if !d.children.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(d.children.prefix(12), id: \.pid) { child in
-                        ChildRow(name: child.name, pid: child.pid) { onSelect(child.pid) }
+                        ChildRow(name: child.name, value: String(child.pid)) { onSelect(child.pid) }
                     }
                     if d.children.count > 12 {
-                        Text("and \(d.children.count - 12) more").font(.ui(.xxs)).foregroundStyle(palette.ink4.color)
+                        Text("and \(d.children.count - 12) more").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xs)
                     }
                 }
@@ -161,7 +208,7 @@ struct ProcessDetailPanel: View {
             } label: {
                 HStack(spacing: 6) {
                     NavIcon("network", size: 14)
-                    Text("See its traffic in Network")
+                    Text("See It in Network")
                 }
             }
             .buttonStyle(.plain)
@@ -173,18 +220,19 @@ struct ProcessDetailPanel: View {
 
     private func whereFrom(_ d: ProcessDetail) -> some View {
         section("Where it runs from") {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(d.path ?? "Unknown").font(.mono(.xxs)).foregroundStyle(palette.ink2.color)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text(d.path ?? "Unknown").foregroundStyle(palette.ink2.color)
                 if let command = d.command, command != d.path {
-                    Text(command).font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                    Text(command).foregroundStyle(palette.ink3.color).lineLimit(8)
                 }
                 if let cwd = d.cwd, cwd != "/" {
-                    Text("in \(cwd)").font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                    Text("in \(cwd)").foregroundStyle(palette.ink3.color)
                 }
             }
+            .font(.mono(.xxs))
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            .redacted(reason: privacy ? .privacy : [])
+            .privacyBlur()
         }
     }
 
@@ -213,16 +261,16 @@ struct ProcessDetailPanel: View {
 private struct ChildRow: View {
     @Environment(\.palette) private var palette
     let name: String
-    let pid: Int32
+    let value: String
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             HStack {
-                Text(name).foregroundStyle(palette.ink2.color).lineLimit(1)
+                Text(name.masked).foregroundStyle(palette.ink2.color).lineLimit(1)
                 Spacer()
-                Text(String(pid)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
+                Text(value).monospacedDigit().foregroundStyle(palette.ink3.color)
             }
             .font(.ui(.xs))
             .padding(.horizontal, 6).padding(.vertical, Space.xs)
@@ -231,6 +279,6 @@ private struct ChildRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Show \(name)")
+        .help("Show it")
     }
 }

@@ -9,6 +9,10 @@ import IOKit
 /// the C offsets spelled out.
 final class SMC {
     private let connection: io_connect_t
+    /// Each key's size and type never change: asked once, not every second.
+    private var infos: [String: (code: UInt32, size: Int, type: UInt32)] = [:]
+    private let input = UnsafeMutableRawBufferPointer.allocate(byteCount: Offset.size, alignment: 8)
+    private let output = UnsafeMutableRawBufferPointer.allocate(byteCount: Offset.size, alignment: 8)
 
     private enum Offset {
         static let key = 0
@@ -36,49 +40,52 @@ final class SMC {
         self.connection = connection
     }
 
-    deinit { IOServiceClose(connection) }
+    deinit {
+        IOServiceClose(connection)
+        input.deallocate()
+        output.deallocate()
+    }
+
+    private static let float = fourCC("flt ")
 
     static func fourCC(_ key: String) -> UInt32 {
         key.utf8.prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 
-    private func call(_ input: [UInt8]) -> [UInt8]? {
-        var output = [UInt8](repeating: 0, count: Offset.size)
-        var size = Offset.size
-        let status = input.withUnsafeBytes { inBytes in
-            output.withUnsafeMutableBytes { outBytes in
-                IOConnectCallStructMethod(connection, 2, inBytes.baseAddress, Offset.size, outBytes.baseAddress, &size)
-            }
-        }
-        return status == KERN_SUCCESS && output[Offset.result] == 0 ? output : nil
+    /// One question to the driver; true when `output` holds its answer.
+    /// The two buffers are kept: a page asks a hundred of these a second.
+    private func call(_ command: Command, key: UInt32 = 0, size: Int = 0, index: UInt32 = 0) -> Bool {
+        input.initializeMemory(as: UInt8.self, repeating: 0)
+        input.storeBytes(of: key, toByteOffset: Offset.key, as: UInt32.self)
+        input.storeBytes(of: UInt32(size), toByteOffset: Offset.dataSize, as: UInt32.self)
+        input.storeBytes(of: index, toByteOffset: Offset.data32, as: UInt32.self)
+        input[Offset.data8] = command.rawValue
+        var length = Offset.size
+        let status = IOConnectCallStructMethod(connection, 2, input.baseAddress, Offset.size, output.baseAddress, &length)
+        return status == KERN_SUCCESS && output[Offset.result] == 0
     }
 
-    private static func put(_ value: UInt32, at offset: Int, in buffer: inout [UInt8]) {
-        withUnsafeBytes(of: value) { for (i, b) in $0.enumerated() { buffer[offset + i] = b } }
-    }
+    private func answer(at offset: Int) -> UInt32 { output.load(fromByteOffset: offset, as: UInt32.self) }
 
-    private static func get(at offset: Int, in buffer: [UInt8]) -> UInt32 {
-        buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
-    }
-
-    /// A key's size and type.
-    private func info(_ key: String) -> (size: Int, type: UInt32)? {
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        Self.put(Self.fourCC(key), at: Offset.key, in: &input)
-        input[Offset.data8] = Command.readKeyInfo.rawValue
-        guard let out = call(input) else { return nil }
-        return (Int(Self.get(at: Offset.dataSize, in: out)), Self.get(at: Offset.dataType, in: out))
+    /// A key's code, size and type.
+    private func info(_ key: String) -> (code: UInt32, size: Int, type: UInt32)? {
+        if let known = infos[key] { return known }
+        let code = Self.fourCC(key)
+        guard call(.readKeyInfo, key: code) else { return nil }
+        let info = (code: code, size: Int(answer(at: Offset.dataSize)), type: answer(at: Offset.dataType))
+        infos[key] = info
+        return info
     }
 
     /// A key's value as a number (`flt `, `ui8 `, `ui16`, `ui32`).
     func read(_ key: String) -> Double? {
         guard let info = info(key) else { return nil }
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        Self.put(Self.fourCC(key), at: Offset.key, in: &input)
-        Self.put(UInt32(info.size), at: Offset.dataSize, in: &input)
-        input[Offset.data8] = Command.readBytes.rawValue
-        guard let out = call(input) else { return nil }
-        return Self.decode(Array(out[Offset.bytes..<Offset.bytes + 32]), size: info.size, type: info.type)
+        guard call(.readBytes, key: info.code, size: info.size) else { return nil }
+        // Nearly every key is one of these.
+        if info.type == Self.float, info.size >= 4 {
+            return Double(output.load(fromByteOffset: Offset.bytes, as: Float.self))
+        }
+        return Self.decode(Array(output[Offset.bytes..<Offset.bytes + 32]), size: info.size, type: info.type)
     }
 
     static func decode(_ bytes: [UInt8], size: Int, type: UInt32) -> Double? {
@@ -97,11 +104,8 @@ final class SMC {
     }
 
     private func key(at index: UInt32) -> String? {
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        input[Offset.data8] = Command.readIndex.rawValue
-        Self.put(index, at: Offset.data32, in: &input)
-        guard let out = call(input) else { return nil }
-        let raw = Self.get(at: Offset.key, in: out)
+        guard call(.readIndex, index: index) else { return nil }
+        let raw = answer(at: Offset.key)
         let bytes = [UInt8(raw >> 24 & 0xff), UInt8(raw >> 16 & 0xff), UInt8(raw >> 8 & 0xff), UInt8(raw & 0xff)]
         return String(bytes: bytes, encoding: .ascii)
     }
@@ -110,18 +114,12 @@ final class SMC {
     /// (two calls per key): read once and kept.
     func temperatureKeys() -> [String] {
         let count = UInt32(read("#KEY") ?? 0)
-        let flt = Self.fourCC("flt ")
         return (0..<min(count, 4000)).compactMap { key(at: $0) }
-            .filter { $0.hasPrefix("T") && info($0)?.type == flt }
+            .filter { $0.hasPrefix("T") && info($0)?.type == Self.float }
     }
 
     func temperatures(_ keys: [String]) -> [Sensor] {
-        keys.compactMap { key -> Sensor? in
-            guard let celsius = read(key), (10..<130).contains(celsius) else { return nil }
-            let (kind, label) = SensorNames.smc(key)
-            return Sensor(name: "\(label) · \(key)", kind: kind, celsius: celsius)
-        }
-        .sorted { ($0.kind.order, $0.name) < ($1.kind.order, $1.name) }
+        SensorNames.sensors(keys.compactMap { key in read(key).map { (key, $0) } })
     }
 
     func fans() -> [Fan] {
@@ -134,64 +132,8 @@ final class SMC {
 
     /// The whole Mac's draw in watts.
     func systemPower() -> Double? { read("PSTR") }
-}
 
-extension Sensor.Kind {
-    /// Groups in the order the Sensors page lists them.
-    var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-}
-
-/// What a sensor measures, from its SMC key or HID product name.
-enum SensorNames {
-    /// An SMC temperature key's kind and a readable label, by its prefix.
-    static func smc(_ key: String) -> (Sensor.Kind, String) {
-        let chars = Array(key)
-        let c1 = chars.count > 1 ? chars[1] : " "
-        let c2 = chars.count > 2 ? chars[2] : " "
-        switch (c1, c2) {
-        case ("C", "M"), ("C", "D"): return (.cpu, "CPU die")
-        case ("P", _): return (.soc, "SoC package")
-        case ("R", _), ("g", _): return (.gpu, "GPU")
-        case ("p", _), ("f", _): return (.cpu, "Performance core")
-        case ("e", _): return (.cpu, "Efficiency core")
-        case ("C", _), ("c", _): return (.cpu, "CPU core")
-        case ("m", _), ("M", _): return (.memory, "Memory")
-        case ("s", _), ("S", _), ("H", _), ("N", _): return (.storage, "SSD")
-        case ("a", _), ("A", _), ("F", _): return (.other, "Airflow")
-        // TB0T, TB1T…: the battery cells.
-        case ("B", _): return (.battery, "Battery")
-        case ("b", _): return (.other, "Board")
-        case ("V", _): return (.other, "Power regulator")
-        case ("T", _), ("I", _): return (.other, "Thunderbolt")
-        case ("w", _), ("W", _): return (.other, "Wireless")
-        case ("D", _), ("d", _), ("L", _): return (.other, "Display")
-        default: return (.other, "Sensor")
-        }
-    }
-
-    /// A HID sensor hub product name's kind.
-    static func hidKind(_ label: String) -> Sensor.Kind {
-        let l = label.lowercased()
-        if l.contains("pacc") || l.contains("eacc") || l.contains("cpu") { return .cpu }
-        if l.contains("gpu") { return .gpu }
-        if l.contains("nand") || l.contains("ssd") { return .storage }
-        if l.contains("gas gauge") || l.contains("battery") { return .battery }
-        if l.contains("tdie") || l.contains("soc") || l.contains("pmu") { return .soc }
-        if l.contains("dram") || l.contains("mem") { return .memory }
-        return .other
-    }
-
-    /// `pACC MTR Temp Sensor3` reads as "Performance cores 3".
-    static func hidName(_ label: String) -> String {
-        let digits = String(label.reversed().prefix { $0.isNumber }.reversed())
-        func with(_ base: String) -> String { digits.isEmpty ? base : "\(base) \(digits)" }
-        let l = label.lowercased()
-        if l.hasPrefix("pacc") { return with("Performance cores") }
-        if l.hasPrefix("eacc") { return with("Efficiency cores") }
-        if l.hasPrefix("gpu") { return with("GPU") }
-        if l.hasPrefix("nand") { return "SSD" }
-        if l.contains("gas gauge") { return "Battery" }
-        if l.contains("tdie") { return with("SoC die") }
-        return label
-    }
+    /// What the chip sends into its heat pipe, in watts: CPU, GPU, memory
+    /// controllers and all. Absent on some Macs.
+    func chipPower() -> Double? { read("PHPC") }
 }
