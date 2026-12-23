@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Settings › Advanced: the privileged helper (removals without a password).
 struct AppsSettingsSection: View {
+    @Environment(\.palette) private var palette
     @State private var state = PrivilegedHelper.state
     @State private var answering: Bool?
     @State private var error: String?
@@ -14,7 +15,7 @@ struct AppsSettingsSection: View {
                 case .on:
                     HStack(spacing: Space.sm) {
                         Label(answering == false ? "Approved, not answering" : "On", systemImage: answering == false ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(answering == false ? .orange : .green)
+                            .foregroundStyle((answering == false ? palette.warn : palette.ok).color)
                             .labelStyle(.titleAndIcon)
                         Button("Turn Off") { turnOff() }
                     }
@@ -32,7 +33,7 @@ struct AppsSettingsSection: View {
         } header: {
             Text("Privileged helper")
         } footer: {
-            if let error { Text(error).foregroundStyle(.red) }
+            if let error { Text(error).foregroundStyle(palette.bad.color) }
         }
         // Approval happens in System Settings: look again on coming back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
@@ -41,10 +42,10 @@ struct AppsSettingsSection: View {
 
     private var detail: String {
         switch state {
-        case .on: "Files an installer put in Applications or Library go to the Trash without asking. The helper answers only Lowtide."
-        case .approval: "Waiting for you in System Settings › General › Login Items: switch on Lowtide."
-        case .off: "Uninstalling asks for your password once per removal. Approve the helper once and it never asks."
-        case .unavailable: "This is a development build; removals ask for your password."
+        case .on: "Installers’ files go to the Trash without asking"
+        case .approval: "Switch on Lowtide in Login Items"
+        case .off: "Approve once, and removals stop asking"
+        case .unavailable: "Development build"
         }
     }
 
