@@ -12,6 +12,9 @@ final class SnippetRunStore {
     /// By snippet.
     private(set) var runs: [String: Run] = [:]
 
+    /// The snippet whose results are on screen: they need no toast.
+    @ObservationIgnored var watched: String?
+
     func run(_ id: String) -> Run? { runs[id] }
 
     /// Runs a snippet everywhere picked at once, without terminals; the
@@ -70,7 +73,7 @@ final class SnippetRunStore {
                     }
                 }
             }
-            if let last = self.runs[snippet.id], last.id == run.id {
+            if let last = self.runs[snippet.id], last.id == run.id, self.watched != snippet.id {
                 let failed = last.failed
                 Toasts.shared.show(failed == 0 ? "\(snippet.name) ran on \(LowtideKitFormat.count(last.results.count, "target"))"
                                                : "\(snippet.name) failed on \(LowtideKitFormat.count(failed, "target"))",
@@ -126,7 +129,7 @@ private struct SnippetRunSheet: View {
                 Button("Done", action: close).buttonStyle(.primary).keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-                Button("Open in Tabs") { openInTabs() }
+                Button("Open in tabs") { openInTabs() }
                     .buttonStyle(.secondary)
                     .disabled(count == 0)
                     .help("Run it in a terminal per target, to watch or answer prompts")
@@ -152,7 +155,7 @@ private struct SnippetRunSheet: View {
     private func openInTabs() {
         let store = SessionStore.shared
         if targets.contains(.active) { store.typeIntoActive(snippet.content, run: true) }
-        if targets.contains(.local) { store.openLocal(title: "\(snippet.name) · Local", initialInput: snippet.content) }
+        if targets.contains(.local) { store.openLocal(title: "\(snippet.name) · This Mac", initialInput: snippet.content) }
         for host in SnippetRuns.hosts(for: targets, in: resolution) {
             do {
                 let args = try SSHCommand.interactive(resolution.endpoint(for: host), remoteCommand: snippet.content)
@@ -176,18 +179,25 @@ private struct SnippetResults: View {
         VStack(spacing: 0) {
             ForEach(Array(run.results.enumerated()), id: \.element.id) { index, result in
                 if index > 0 { Hairline() }
-                ResultRow(result: result, snippet: snippet)
+                ResultRow(result: result, alone: run.results.count == 1)
             }
         }
         .card()
+        .onAppear { SnippetRunStore.shared.watched = snippet.id }
+        .onDisappear { SnippetRunStore.shared.watched = nil }
     }
 }
 
 private struct ResultRow: View {
     @Environment(\.palette) private var palette
-    @State private var expanded = false
+    @State private var opened: Bool?
     let result: SnippetRuns.Result
-    let snippet: Snippet
+    /// The only result shows its output without a click.
+    let alone: Bool
+
+    var expanded: Bool { !result.output.isEmpty && (opened ?? alone) }
+    /// Only an account is private and set in mono; "Login shell" is words.
+    var isAccount: Bool { result.subtitle.contains("@") }
 
     var tone: Tone {
         switch result.state {
@@ -220,7 +230,11 @@ private struct ResultRow: View {
                 .frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(result.title.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                    Sensitive(text: result.subtitle, font: .mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                    Group {
+                        if isAccount { Sensitive(text: result.subtitle, font: .mono(.xxs)) }
+                        else { Text(result.subtitle.masked).font(.ui(.xxs)) }
+                    }
+                    .foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
                 Spacer(minLength: Space.sm)
                 Text(status.masked).font(.ui(.xs)).foregroundStyle((tone == .neutral ? palette.ink3 : tone.color(palette)).color)
@@ -237,7 +251,7 @@ private struct ResultRow: View {
             .padding(.horizontal, Space.lg)
             .frame(minHeight: 44)
             .contentShape(.rect)
-            .onTapGesture { if !result.output.isEmpty { withAnimation(Motion.fast) { expanded.toggle() } } }
+            .onTapGesture { if !result.output.isEmpty { withAnimation(Motion.fast) { opened = !expanded } } }
             .contextMenu {
                 Button("Copy Output") {
                     Files.copy(result.output)
@@ -288,12 +302,9 @@ struct SnippetTargetPicker: View {
         let resolution = remote.resolution
         VStack(alignment: .leading, spacing: Space.md) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.sm), GridItem(.flexible(), spacing: Space.sm)], spacing: Space.sm) {
-                if includeActive {
-                    let available = SessionStore.shared.activeAvailable
-                    TargetTile("Open terminal", subtitle: available ? "Typed in for you" : "None is open",
-                               symbol: "dot.radiowaves.left.and.right", selected: selected.contains(.active), disabled: !available) {
-                        toggle(.active)
-                    }
+                if includeActive, SessionStore.shared.activeAvailable {
+                    TargetTile("Open terminal", subtitle: "Typed in for you", symbol: "terminal",
+                               selected: selected.contains(.active)) { toggle(.active) }
                 }
                 TargetTile("This Mac", subtitle: "Login shell", symbol: "laptopcomputer",
                            selected: selected.contains(.local)) { toggle(.local) }
@@ -304,8 +315,8 @@ struct SnippetTargetPicker: View {
                 section("Groups") {
                     ForEach(remote.groupTree, id: \.group.id) { item in
                         let count = SnippetRuns.hosts(for: [.group(item.group.id)], in: resolution).count
-                        TargetRow(item.group.name.masked, meta: LowtideKitFormat.count(count, "host"), glyph: "folder",
-                                  depth: item.depth, selected: selected.contains(.group(item.group.id))) {
+                        TargetRow(item.group.name.masked, meta: LowtideKitFormat.count(count, "host"), depth: item.depth,
+                                  selected: selected.contains(.group(item.group.id))) {
                             toggle(.group(item.group.id))
                         }
                     }
@@ -314,7 +325,7 @@ struct SnippetTargetPicker: View {
             if !hosts.isEmpty {
                 section("Hosts") {
                     ForEach(hosts) { host in
-                        TargetRow(host.name.masked, meta: "\(host.username)@\(host.hostname)", glyph: "server.rack", depth: 0,
+                        TargetRow(host.name.masked, meta: "\(host.username)@\(host.hostname)", host: host,
                                   selected: selected.contains(.host(host.id))) { toggle(.host(host.id)) }
                     }
                 }
@@ -379,15 +390,16 @@ private struct TargetRow: View {
     @State private var hovering = false
     let title: String
     let meta: String
-    let glyph: String
+    /// The host the row stands for; nil for a group.
+    let host: RemoteHost?
     let depth: Int
     let selected: Bool
     let action: () -> Void
 
-    init(_ title: String, meta: String, glyph: String, depth: Int, selected: Bool, action: @escaping () -> Void) {
+    init(_ title: String, meta: String, host: RemoteHost? = nil, depth: Int = 0, selected: Bool, action: @escaping () -> Void) {
         self.title = title
         self.meta = meta
-        self.glyph = glyph
+        self.host = host
         self.depth = depth
         self.selected = selected
         self.action = action
@@ -396,10 +408,18 @@ private struct TargetRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.sm) {
-                Image(systemName: glyph).font(.system(size: 12)).foregroundStyle((selected ? palette.brand : palette.ink2).color)
+                if let host {
+                    HostTile(host: host, size: 24)
+                } else {
+                    Image(systemName: "folder").font(.system(size: 12))
+                        .foregroundStyle((selected ? palette.brand : palette.ink2).color).frame(width: 24)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    Sensitive(text: meta, font: .mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                    Group {
+                        if host == nil { Text(meta).font(.ui(.xxs)) } else { Sensitive(text: meta, font: .mono(.xxs)) }
+                    }
+                    .foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
                 Spacer(minLength: Space.sm)
                 Image(systemName: selected ? "checkmark.square.fill" : "square")

@@ -161,7 +161,6 @@ struct DevList<Content: View>: View {
             VStack(alignment: .leading, spacing: Space.xl) { content }
                 .padding(.horizontal, Space.page + 4)
                 .padding(.bottom, Space.page * 3)
-                .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
         }
         .scrollContentBackground(.hidden)

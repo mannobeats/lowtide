@@ -56,6 +56,7 @@ final class RemoteStore {
         let everyday: Set = ["root", "admin", "administrator", "user", "ubuntu", "debian", "centos", "fedora", "ec2-user", "git", "deploy",
                              "opc", "core", "test", "guest"]
         PrivacyMask.add(snapshot.hosts.flatMap { [$0.name, $0.hostname] + (everyday.contains($0.username.lowercased()) ? [] : [$0.username]) }
+            + snapshot.forwards.compactMap(\.targetHost).filter { !["localhost", "127.0.0.1", "::1"].contains($0) }
             + snapshot.groups.map(\.name) + snapshot.identities.map(\.name))
     }
 

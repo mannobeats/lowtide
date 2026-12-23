@@ -48,10 +48,16 @@ private struct CommandHistory: View {
                     .buttonStyle(.lowtide(.quiet, size: .small))
                 }
             }
-            RunsBrowser(runs: list, active: store.following.filter { $0.source == .terminal },
-                        emptyTitle: "No commands yet",
-                        emptyMessage: "What each one reached, changed and left running.") {
-                EmptyView()
+            let active = store.following.filter { $0.source == .terminal }
+            if list.isEmpty, active.isEmpty {
+                EmptyState("No commands yet", art: "developer", message: "What each one reached, changed and left running.") {
+                    Button("New terminal") { TerminalActions.newTerminal() }.buttonStyle(.primary)
+                }
+            } else {
+                RunsBrowser(runs: list, active: active, emptyTitle: "No commands yet",
+                            emptyMessage: "What each one reached, changed and left running.") {
+                    EmptyView()
+                }
             }
         }
         .confirmation($confirm)
@@ -130,7 +136,6 @@ private struct PackageHistory: View {
                 }
                 .padding(.horizontal, Space.page + 4)
                 .padding(.bottom, Space.page * 2)
-                .frame(maxWidth: 1180)
                 .frame(maxWidth: .infinity)
             }
             .scrollContentBackground(.hidden)
