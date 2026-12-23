@@ -138,7 +138,6 @@ struct WelcomeStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxl) {
-            Spacer(minLength: 40)
             sentence
                 .font(.system(size: 36, weight: .medium))
                 .tracking(-0.4)
@@ -235,22 +234,22 @@ struct FeaturesStep: View {
                 }
             }
             .animation(Motion.fast, value: progress.picked)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: Space.md)], spacing: Space.md) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.md)], spacing: Space.md) {
                 ForEach(Array(Feature.all.enumerated()), id: \.element.id) { index, feature in
                     let on = chosen[feature.id] == true
                     Button { progress.toggle(feature) } label: {
                         VStack(alignment: .leading, spacing: Space.sm) {
-                            HStack(alignment: .top, spacing: 10) {
-                                NavIcon(feature.glyph, filled: on, size: 16).foregroundStyle((on ? palette.brand : palette.ink3).color)
-                                Text(feature.label).font(.ui(.sm)).foregroundStyle((on ? palette.ink : palette.ink2).color)
+                            HStack {
+                                NavIcon(feature.glyph, filled: on, size: 18).foregroundStyle((on ? palette.brand : palette.ink3).color)
                                 Spacer(minLength: 0)
                                 TileSwitch(on: on)
                             }
-                            Spacer(minLength: Space.md)
-                            preview(feature).font(.ui(.xs)).foregroundStyle((on ? palette.ink2 : palette.ink3).color)
+                            Spacer(minLength: Space.xs)
+                            Text(feature.label).font(.ui(.sm, .medium)).foregroundStyle((on ? palette.ink : palette.ink2).color).lineLimit(1)
+                            preview(feature).font(.ui(.xs)).foregroundStyle((on ? palette.ink2 : palette.ink3).color).lineLimit(1).frame(height: 20)
                         }
                         .padding(Space.lg)
-                        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -269,18 +268,15 @@ struct FeaturesStep: View {
         case .space(.apps):
             if let apps = reading.apps {
                 HStack(spacing: 3) {
-                    ForEach(apps.prefix(6), id: \.path) { FileIcon(path: $0.path, size: 18) }
-                    Text("+\(max(0, apps.count - 6))").monospacedDigit().padding(.leading, 2)
+                    ForEach(apps.prefix(4), id: \.path) { FileIcon(path: $0.path, size: 18) }
+                    Text("+\(max(0, apps.count - 4))").monospacedDigit().padding(.leading, 2)
                 }
             } else {
                 Text("Every app on this Mac")
             }
         case .space(.cleanup):
             if let storage = reading.storage, storage.total > 0 {
-                VStack(alignment: .leading, spacing: 5) {
-                    Meter(value: Double(storage.total - storage.available) / Double(storage.total), tone: .neutral, height: 4)
-                    Text("\(LowtideKitFormat.bytes(storage.available)) free of \(LowtideKitFormat.bytes(storage.total))").monospacedDigit()
-                }
+                Text("\(LowtideKitFormat.bytes(storage.available)) free").monospacedDigit()
             } else {
                 Text("Your disk, folder by folder")
             }
@@ -290,17 +286,16 @@ struct FeaturesStep: View {
                 Text("Every app’s connections")
             }
         case .space(.system):
-            Text(reading.memoryUsed.map { "\(LowtideKitFormat.bytes($0)) of memory in use" } ?? reading.chip ?? "…").monospacedDigit()
+            Text(reading.memoryUsed.map { "\(LowtideKitFormat.bytes($0)) in use" } ?? reading.chip ?? "…").monospacedDigit()
         case .space(.developer):
             Text(reading.tools.isEmpty ? "Terminal, SSH, toolchain" : "\(reading.tools.prefix(3).joined(separator: ", ")) found")
         case .extension(.commandbar):
             HStack(spacing: 3) {
                 ForEach(Array(BarSettings.shared.prefs.hotkey.glyphs.enumerated()), id: \.offset) { KeyCap(keys: $0.element) }
-                Text("from any app").padding(.leading, 2)
             }
         case .extension(.widgets):
-            Text(reading.memoryUsed.map { "CPU · \(LowtideKitFormat.bytes($0)) · network" } ?? "CPU · memory · network").font(.mono(.xxs))
-        case .extension(.menubar): Text("Hidden icons, a click away")
+            Text(reading.memoryUsed.map { "CPU · \(LowtideKitFormat.bytes($0))" } ?? "CPU · memory").font(.mono(.xs))
+        case .extension(.menubar): Text("Hide the clutter")
         case .extension(.dictation): Text("Hold a key and speak")
         default: EmptyView()
         }

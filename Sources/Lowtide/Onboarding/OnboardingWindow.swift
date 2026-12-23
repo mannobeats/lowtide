@@ -151,11 +151,16 @@ final class SetupProgress {
 struct OnboardingView: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var progress = SetupProgress()
+    @State private var progress: SetupProgress
     @State private var reading = MacReading()
     @State private var forward = true
     @State private var allowed = AccessWatch()
     let done: () -> Void
+
+    init(progress: SetupProgress = SetupProgress(), done: @escaping () -> Void) {
+        _progress = State(initialValue: progress)
+        self.done = done
+    }
 
     private var steps: [SetupStep] {
         let needed = Feature.needed(progress.on)

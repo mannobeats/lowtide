@@ -9,11 +9,11 @@ struct ExtensionsGalleryPage: View {
 
     var body: some View {
         let count = ExtensionEntry.catalog.filter { states.isOn($0.id) }.count
-        PageScaffold {
+        PageScaffold(maxWidth: 980) {
             PageHero("Extensions for your Mac", detail: count == 0 ? "None on yet" : "\(count) of \(ExtensionEntry.catalog.count) on",
                      art: "extensions")
         } content: {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: Space.lg)], spacing: Space.lg) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.lg), GridItem(.flexible(), spacing: Space.lg)], spacing: Space.lg) {
                 ForEach(ExtensionEntry.catalog) { entry in
                     ExtensionCard(entry: entry, installed: states.isOn(entry.id)) { enabler.enable(entry.feature) }
                 }
@@ -39,9 +39,10 @@ private struct ExtensionCard: View {
                     HeroArt(entry.art, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.feature.label).font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1)
-                        Text(entry.tagline).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                        Text(entry.tagline).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
-                    Spacer(minLength: 84)
+                    Spacer(minLength: 44)
                 }
                 .padding(Space.lg)
             }

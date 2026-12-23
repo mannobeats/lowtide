@@ -7,7 +7,7 @@ struct ThemePicker: View {
 
     var body: some View {
         let known = Dictionary(uniqueKeysWithValues: themes.themes.compactMap { theme in Palette(theme).map { (theme.id, $0) } })
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 116), spacing: Space.md)], alignment: .leading, spacing: Space.md) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.md), count: 4), alignment: .leading, spacing: Space.md) {
             ThemeSwatch(name: "Automatic", palette: known["paper"] ?? .fallback, dark: known["situation"] ?? .fallback,
                         selected: themes.choice == ThemeStore.automatic) { pick(ThemeStore.automatic) }
             ForEach(themes.themes) { theme in

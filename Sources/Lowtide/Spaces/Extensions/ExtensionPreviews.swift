@@ -11,7 +11,14 @@ struct ExtensionPreview: View {
     var body: some View {
         Group {
             switch id {
-            case .dictation: DictationDemo(playing: playing, height: height, framed: false)
+            case .dictation:
+                // The overlay is drawn at its real size: a narrow card shows it smaller.
+                GeometryReader { geo in
+                    let scale = min(1, geo.size.width / 400)
+                    DictationDemo(playing: playing, height: height / scale, framed: false)
+                        .frame(width: geo.size.width / scale)
+                        .scaleEffect(scale, anchor: .topLeading)
+                }
             case .commandbar: CommandBarPreview(playing: playing)
             case .menubar: MenuBarPreview(playing: playing)
             case .widgets: WidgetsPreview(playing: playing)
@@ -192,7 +199,7 @@ private struct WidgetsPreview: View {
             .frame(maxWidth: 320)
             .background(palette.overlay.color, in: .rect(cornerRadius: Radius.lg, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: Radius.lg, style: .continuous).strokeBorder(palette.edge) }
-            .padding(.trailing, Space.lg)
+            .padding(.horizontal, Space.lg)
             Spacer(minLength: 0)
         }
         .foregroundStyle(light.color)

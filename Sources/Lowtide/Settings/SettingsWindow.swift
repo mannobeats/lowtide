@@ -22,7 +22,7 @@ struct SettingsWindow: View {
     }
 }
 
-private struct SettingsPaneBody<Content: View>: View {
+struct SettingsPaneBody<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -33,7 +33,7 @@ private struct SettingsPaneBody<Content: View>: View {
     }
 }
 
-private struct GeneralSettings: View {
+struct GeneralSettings: View {
     @State private var openAtLogin = LoginItem.isOn
     @AppStorage("showStatusItem") private var showStatusItem = true
     @State private var problem: String?
@@ -92,7 +92,7 @@ private struct UpdateSettings: View {
     }
 }
 
-private struct AppearanceSettings: View {
+struct AppearanceSettings: View {
     @Environment(\.palette) private var palette
     private var themes = ThemeStore.shared
     @State private var importing = false
@@ -120,7 +120,7 @@ private struct AppearanceSettings: View {
     }
 }
 
-private struct PermissionSettings: View {
+struct PermissionSettings: View {
     /// Bumped on coming back: permissions change in System Settings.
     @State private var tick = 0
 
@@ -156,7 +156,7 @@ private struct PermissionSettings: View {
     }
 }
 
-private struct AdvancedSettings: View {
+struct AdvancedSettings: View {
     var body: some View {
         PrivilegedSettings()
         PrefsGroup("Files") {
