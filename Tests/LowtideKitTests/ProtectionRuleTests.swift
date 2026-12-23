@@ -77,6 +77,22 @@ private func argv(_ line: String) -> [String] { line.split(separator: " ").map(S
     }
 
     /// Receipts saved with yesterday's rules are judged by today's.
+    @Test func addsARunToTheFileWithoutWritingItAnew() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "runs-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func run(_ id: UInt64) -> Run { Run(id: id, source: .terminal, command: "npm i \(id)", started: 1, ended: 9, ecosystem: .npm) }
+        let engine = RunEngine(file: file, home: "/Users/a")
+        for id in 1...UInt64(RunEngine.keepRuns + RunEngine.slack + 5) { await engine.finish(run(id)) }
+        let newest = await engine.list()
+        #expect(newest.count == RunEngine.keepRuns && newest.first?.id == 345)
+        #expect(await RunEngine(file: file, home: "/Users/a").list() == newest)
+        // A damaged file is replaced, never added to.
+        try Data("[{broken".utf8).write(to: file)
+        let fresh = RunEngine(file: file, home: "/Users/a")
+        await fresh.finish(run(9))
+        #expect(await RunEngine(file: file, home: "/Users/a").list().map(\.id) == [9])
+    }
+
     @Test func judgesSavedReceiptsAgain() async throws {
         let read = "/usr/bin/xattr -p com.apple.quarantine /tmp/x", real = "launchctl load evil.plist"
         func child(_ pid: Int32, _ name: String, _ command: String, _ rule: String) -> RunChild {

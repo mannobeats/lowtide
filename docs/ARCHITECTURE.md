@@ -139,7 +139,8 @@ Tokens: `Font.ui(.sm, .medium)`, `Font.title(.xl)`, `Font.mono(.xs)`; `Radius.*`
 `Motion.spring/base/fast`; colours only from `palette` (`palette.ink.color`, `palette.surface`,
 `tone.color(palette)`). **No raw colours, sizes, radii or shadows in pages.** SF Symbols only
 (check the name exists). Tables: SwiftUI `Table` (it's NSTableView underneath; fast for thousands
-of rows) with sortable columns.
+of rows) with sortable columns. A `Table` column never reads a shared model itself (`AppModel`,
+`.masked` included): put the cell in a view of its own, or leaving the page crashes the app.
 
 Native behaviour: every row people can act on has a context menu; Delete/Return/Space work in
 lists (`.onDeleteCommand`, `.onKeyPress`); Space previews files (Quick Look); destructive actions

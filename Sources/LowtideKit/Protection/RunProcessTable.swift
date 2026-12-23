@@ -117,19 +117,6 @@ public enum RunProcessTable {
 
     // MARK: Arguments
 
-    /// A process's arguments and environment (only this user's processes).
-    /// Read every time a process starts, so the buffer isn't cleared first:
-    /// that alone cost more than the read.
-    public static func launch(_ pid: Int32) -> (args: [String], env: [String])? {
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        let limit = 256 * 1024
-        let buffer = [UInt8](unsafeUninitializedCapacity: limit) { bytes, count in
-            var size = limit
-            count = sysctl(&mib, 3, bytes.baseAddress, &size, nil, 0) == 0 ? size : 0
-        }
-        return ProcTable.parseProcargs(buffer)
-    }
-
     // MARK: The shared snapshot
 
     /// How long starts are remembered.

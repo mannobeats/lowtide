@@ -111,6 +111,8 @@ public actor RunEngine {
 
     /// Finished runs kept (and saved).
     static let keepRuns = 300
+    /// The file may hold this many more before it is written anew.
+    static let slack = 40
     /// How long an ended run waits for late file events and one more
     /// network sample before it is written up.
     static let settle: UInt64 = 2000
@@ -167,6 +169,8 @@ public actor RunEngine {
     /// Finished runs, read from disk the first time anything asks: the file
     /// can hold megabytes, and `shared` is first touched on the main thread.
     private var saved: [Run]?
+    /// How many runs the file holds, when it is known to be whole.
+    private var filed: Int?
     private var nextID: UInt64 = 0
     /// New processes already looked at, so their arguments are read once.
     private var examined: [Int32: UInt64] = [:]
@@ -195,7 +199,9 @@ public actor RunEngine {
     @discardableResult
     private func load() -> [Run] {
         if let saved { return saved }
-        var runs = (try? Data(contentsOf: file)).flatMap { try? JSONStore.decoder.decode([Run].self, from: $0) } ?? []
+        let kept = (try? Data(contentsOf: file)).flatMap { try? JSONStore.decoder.decode([Run].self, from: $0) }
+        filed = kept?.count
+        var runs = Array((kept ?? []).prefix(Self.keepRuns))
         for index in runs.indices where runs[index].verdict != .info { RunWriteUp.rejudge(&runs[index], home: home) }
         saved = runs
         nextID = max(nextID, runs.map(\.id).max() ?? 0)
@@ -260,7 +266,26 @@ public actor RunEngine {
         guard RunProcessTable.signal(pid, force: force) else { throw LowtideError.commandFailed("Couldn't stop process \(pid)") }
     }
 
-    private func save() { JSONStore.write(done, to: file) }
+    private func save() { filed = JSONStore.write(done, to: file) ? done.count : nil }
+
+    /// Adds the newest run to the file: 300 of them can be 13 MB, and
+    /// encoding them all again for one took seconds of CPU.
+    private func file(_ run: Run) {
+        guard let filed, filed > 0, filed < Self.keepRuns + Self.slack,
+              let old = try? Data(contentsOf: file), old.first == UInt8(ascii: "["),
+              let new = try? JSONStore.encoder.encode(run) else { return save() }
+        var data = Data(capacity: old.count + new.count + 2)
+        data.append(UInt8(ascii: "["))
+        data.append(new)
+        data.append(UInt8(ascii: ","))
+        data.append(old.dropFirst())
+        do {
+            try data.write(to: file, options: .atomic)
+            self.filed = filed + 1
+        } catch {
+            save()
+        }
+    }
 
     // MARK: Following
 
@@ -328,7 +353,7 @@ public actor RunEngine {
         return snapshot.values
             .filter { $0.pgid == group && $0.ppid == shell }
             .sorted { ($0.started, $0.pid) < ($1.started, $1.pid) }
-            .compactMap { RunProcessTable.launch($0.pid)?.args }
+            .compactMap { ProcTable.launch($0.pid)?.args }
     }
 
     static func describe(_ parts: [[String]]) -> (String, Ecosystem?) {
@@ -353,7 +378,7 @@ public actor RunEngine {
     private func begin(_ source: Run.Source, pty: String?, root: Int32, group: Int32?, now: UInt64) -> Active {
         load()
         nextID += 1
-        let parts = group.map { Self.jobCommand($0, known) } ?? [RunProcessTable.launch(root)?.args].compactMap { $0 }
+        let parts = group.map { Self.jobCommand($0, known) } ?? [ProcTable.launch(root)?.args].compactMap { $0 }
         let (command, ecosystem) = Self.describe(parts)
         var run = Active(id: nextID, source: source, pty: pty, root: root, group: group, command: command,
                          cwd: ProcTable.cwd(root), started: now, ecosystem: ecosystem)
@@ -427,7 +452,7 @@ public actor RunEngine {
                     || RunProcessTable.descends(pid, from: run.root, in: snapshot)
                     || run.pids.keys.contains { RunProcessTable.descends(pid, from: $0, in: snapshot) }
             }
-            guard !followed, let args = RunProcessTable.launch(pid)?.args, RunRules.installerProcess(args) != nil else { continue }
+            guard !followed, let args = ProcTable.launch(pid)?.args, RunRules.installerProcess(args) != nil else { continue }
             active.append(begin(.detected, pty: nil, root: pid, group: nil, now: now))
         }
     }
@@ -440,7 +465,7 @@ public actor RunEngine {
                 let belongs = info.pid == run.root || run.group == info.pgid || run.pids[info.ppid] != nil
                 // Older processes that happen to share a group are not ours.
                 guard belongs, info.started + 1000 >= run.started else { continue }
-                let (args, env) = RunProcessTable.launch(info.pid) ?? ([], [])
+                let (args, env) = ProcTable.launch(info.pid) ?? ([], [])
                 run.pids[info.pid] = RunWriteUp.Seen(comm: info.comm, ppid: info.ppid, started: info.started, lastSeen: now,
                                                      args: args, script: RunRules.script(of: args, env: env))
                 added = true
@@ -618,7 +643,7 @@ public actor RunEngine {
         return run
     }
 
-    private func finish(_ run: Run) {
+    func finish(_ run: Run) {
         guard RunWriteUp.worthKeeping(run) else { return }
         if run.ecosystem != nil, run.verdict != .info {
             let short = RunRules.shortForAlert(run.command)
@@ -627,7 +652,7 @@ public actor RunEngine {
         }
         done.insert(run, at: 0)
         if done.count > Self.keepRuns { done.removeLast(done.count - Self.keepRuns) }
-        save()
+        file(run)
         onFinished?(run)
     }
 }

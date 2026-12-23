@@ -97,7 +97,7 @@ final class HomeModel {
             if flagged > 0 {
                 checks.append(HomeCheck(
                     id: "threats", attention: true, figure: "\(flagged)", label: "\(flagged == 1 ? "app" : "apps") flagged on the network",
-                    detail: "Talking to servers on blocklists or behaving unusually",
+                    detail: "Behaving unusually",
                     phrase: "\(Self.some(flagged, "app")) flagged on the network",
                     title: "\(LowtideFormat.count(flagged, "app")) flagged on the network", page: .threats))
             }
@@ -116,7 +116,7 @@ final class HomeModel {
             if reads > 0 {
                 checks.append(HomeCheck(id: "decoys", attention: true, figure: "\(reads)",
                                         label: reads == 1 ? "decoy key read" : "decoy keys read",
-                                        detail: "Something read a decoy key in the last day",
+                                        detail: "In the last 7 days",
                                         phrase: Self.some(reads, "decoy key read"),
                                         title: "\(LowtideFormat.count(reads, "decoy key")) read", page: .secrets))
             }
