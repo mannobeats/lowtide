@@ -15,7 +15,11 @@ struct HomePage: View {
         let answer = HomeModel.answer(ready: model.ready, attention: attention, fine: fine)
         // The radar has no width of its own, so the layout follows the card's.
         GeometryReader { geo in
-            if geo.size.width >= 900 {
+            let wide = geo.size.width >= 900
+            // Stacked, the page scrolls over the water: it stays at the foot.
+            TideWater(level: model.tide?.level ?? 0.08, height: wide ? min(260, geo.size.height * 0.32) : 56)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+            if wide {
                 HStack(alignment: .top, spacing: 56) {
                     ScrollView {
                         column(answer: answer, attention: attention, fine: fine)
@@ -32,20 +36,20 @@ struct HomePage: View {
                 .padding(.horizontal, 40)
                 .frame(maxWidth: 1480)
                 .frame(maxWidth: .infinity)
+                TideLabel().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 40) {
                         column(answer: answer, attention: attention, fine: fine)
                         scope.frame(height: 420)
+                        TideLabel().frame(maxWidth: .infinity)
                     }
                     .padding(.horizontal, 32)
                     .padding(.top, 40)
-                    .padding(.bottom, 88)
+                    .padding(.bottom, 64)
                 }
             }
         }
-        .background(alignment: .bottom) { TideWater(level: model.tide?.level ?? 0.08) }
-        .overlay(alignment: .bottomTrailing) { TideLabel() }
         .task { await model.start() }
         .task { await model.watchTide() }
     }
