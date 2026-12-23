@@ -8,7 +8,7 @@
 set -euo pipefail
 ROOT=${0:A:h:h}
 SCRATCH=${LOWTIDE_VOICE_SCRATCH:-$HOME/Library/Developer/Lowtide/voice-build}
-OUT=$HOME/Library/Developer/Lowtide/helpers
+OUT=${LOWTIDE_HELPERS:-$HOME/Library/Developer/Lowtide/helpers}
 # Resource bundles the helper loads at run time. These two are always built;
 # others come and go with package versions (FluidAudio 0.18 dropped its own),
 # so whatever the build makes is copied and nothing else.

@@ -163,7 +163,7 @@ final class MenuBarMarkers: NSObject {
     /// other icon, which on a full menu bar is under the notch, out of sight.
     /// So the chevron and the hidden marker start at the right end
     /// (positions count from the right), and every other icon starts hidden,
-    /// as in Ice, one click from the chevron. After that, macOS remembers
+    /// one click from the chevron. After that, macOS remembers
     /// wherever they're dragged.
     private func seed() {
         let defaults = UserDefaults.standard

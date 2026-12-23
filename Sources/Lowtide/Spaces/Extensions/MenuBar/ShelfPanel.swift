@@ -2,7 +2,7 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// The bar under the chevron, like Bartender's: a strip of the hidden icons, always-hidden
+/// The bar under the chevron: a strip of the hidden icons, always-hidden
 /// ones included, just below the menu bar; clicking one opens its menu,
 /// dragging one up shows it in the menu bar, along the bar reorders.
 /// A non-activating panel, so the app you were in stays active; it goes

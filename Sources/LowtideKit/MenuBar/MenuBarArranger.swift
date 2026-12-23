@@ -194,7 +194,7 @@ public enum MenuBarArranger {
     /// Opens an icon's menu. On macOS 26 a hidden one is first moved just
     /// right of the chevron, on screen and clear of the notch, and put back
     /// where it was once its menu or popover closes (then `returned` runs),
-    /// the way Bartender and Ice do it. On macOS 27 the caller opens the
+    /// as a hand would do it. On macOS 27 the caller opens the
     /// overflow first (`relocate` nil).
     public static func open(_ key: String, relocateAfter chevron: String?,
                             returned: @escaping @Sendable () -> Void = {}) async throws {

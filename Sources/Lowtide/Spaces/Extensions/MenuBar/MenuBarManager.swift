@@ -2,7 +2,7 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// The menu bar manager, like Bartender: hides menu bar icons you rarely
+/// The menu bar manager: hides menu bar icons you rarely
 /// need behind a chevron, arranges them, and optionally keeps chosen ones and
 /// live stats in the Island under the notch (`IslandPanel`).
 ///
@@ -33,8 +33,8 @@ final class MenuBarManager {
         var always = false
         /// Seconds before icons shown in place hide again; 0 never.
         var autoHide = 10
-        /// The chevron drops a bar of the hidden icons under it, like
-        /// Bartender's; off, it shows them in the menu bar itself.
+        /// The chevron drops a bar of the hidden icons under it;
+        /// off, it shows them in the menu bar itself.
         var bar = !MenuBarManager.overflowing
         var newIcons = NewIcons.shown
         /// The Island: pointing at the notch opens it.
