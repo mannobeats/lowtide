@@ -17,7 +17,8 @@ struct HomePage: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 900
             // Stacked, the page scrolls over the water: it stays at the foot.
-            TideWater(level: model.tide?.level ?? 0.08, height: wide ? min(260, geo.size.height * 0.32) : 56)
+            // A short window gets a lower tide, clear of the rows.
+            TideWater(level: model.tide?.level ?? 0.08, height: wide ? min(260, max(56, geo.size.height * 0.55 - 250)) : 56)
                 .frame(maxHeight: .infinity, alignment: .bottom)
             if wide {
                 HStack(alignment: .top, spacing: 56) {
