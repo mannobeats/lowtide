@@ -21,18 +21,27 @@ public final class Tunnels: Sendable {
         var status: Status
         var stderr: [String] = []
         var stopping = false
+        /// Starts the forward again, once this ssh is gone.
+        var next: (@Sendable () -> Void)?
     }
 
+    private let program: String
+
+    init(program: String = SSHCommand.program) { self.program = program }
+
     private let state = OSAllocatedUnfairLock<[String: Entry]>(initialState: [:])
-    private let observer = OSAllocatedUnfairLock<(@Sendable (String, Status?) -> Void)?>(initialState: nil)
+    /// In a struct on purpose: a bare closure in a lock is wrapped once more
+    /// each time it is read, until calling it overflows the stack.
+    private struct Observer: Sendable { var tell: (@Sendable (String, Status?) -> Void)? }
+    private let observer = OSAllocatedUnfairLock(initialState: Observer())
 
     /// Called on any thread whenever a forward's status changes (nil: stopped).
     public func observe(_ handler: @escaping @Sendable (String, Status?) -> Void) {
-        observer.withLock { $0 = handler }
+        observer.withLock { $0.tell = handler }
     }
 
     private func notify(_ id: String, _ status: Status?) {
-        observer.withLock { $0 }?(id, status)
+        observer.withLock { $0.tell }?(id, status)
     }
 
     public func status(_ id: String) -> Status? { state.withLock { $0[id]?.status } }
@@ -41,8 +50,22 @@ public final class Tunnels: Sendable {
 
     /// Starts a tunnel. Saved secrets are answered through askpass; without
     /// any, ssh runs in batch mode so a password prompt nobody sees fails fast.
+    /// One that is still on its way out is waited for: it holds the port.
     public func start(_ forward: PortForward, endpoint: SSHEndpoint, secrets: [AskpassSecret], label: String) throws {
-        if let existing = state.withLock({ $0[forward.id] }), existing.box.isRunning { return }
+        let there = state.withLock { entries -> Bool in
+            guard let entry = entries[forward.id], entry.box.isRunning else { return false }
+            if entry.stopping {
+                entries[forward.id]?.next = { [weak self] in
+                    do {
+                        try self?.start(forward, endpoint: endpoint, secrets: secrets, label: label)
+                    } catch {
+                        self?.notify(forward.id, .failed(error.localizedDescription))
+                    }
+                }
+            }
+            return true
+        }
+        if there { return }
         let args = try SSHCommand.tunnel(endpoint, forward: forward, batch: secrets.isEmpty)
         var environment = RemoteProcess.sshEnvironment()
         let token: String?
@@ -54,7 +77,7 @@ public final class Tunnels: Sendable {
             token = ticket.token
         }
         let box = RemoteProcess()
-        box.process.executableURL = URL(fileURLWithPath: SSHCommand.program)
+        box.process.executableURL = URL(fileURLWithPath: program)
         box.process.arguments = args
         box.process.environment = environment
         box.process.standardInput = FileHandle.nullDevice
@@ -70,12 +93,13 @@ public final class Tunnels: Sendable {
             }
             let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
             self?.state.withLock { entries in
+                guard entries[id]?.box === box else { return }
                 entries[id]?.stderr.append(contentsOf: lines)
                 if let count = entries[id]?.stderr.count, count > 20 { entries[id]?.stderr.removeFirst(count - 20) }
             }
         }
         box.process.terminationHandler = { [weak self] process in
-            self?.ended(id, status: process.terminationStatus)
+            self?.ended(id, box: box, status: process.terminationStatus)
         }
         state.withLock { $0[id] = Entry(box: box, token: token, status: .starting) }
         do {
@@ -101,21 +125,21 @@ public final class Tunnels: Sendable {
         }
     }
 
-    private func ended(_ id: String, status code: Int32) {
-        let result = state.withLock { entries -> (Status?, String?) in
-            guard var entry = entries[id] else { return (nil, nil) }
-            let token = entry.token
+    private func ended(_ id: String, box: RemoteProcess, status code: Int32) {
+        let ended = state.withLock { entries -> (entry: Entry, status: Status?)? in
+            // An older ssh of a forward that has a new one says nothing about it.
+            guard var entry = entries[id], entry.box === box else { return nil }
             if entry.stopping {
                 entries[id] = nil
-                return (nil, token)
+                return (entry, nil)
             }
-            let reason = Self.reason(entry.stderr, code: code)
-            entry.status = .failed(reason)
+            entry.status = .failed(Self.reason(entry.stderr, code: code))
             entries[id] = entry
-            return (entry.status, token)
+            return (entry, entry.status)
         }
-        if let token = result.1 { AskpassServer.shared.unregister(token) }
-        notify(id, result.0)
+        guard let ended else { return }
+        if let token = ended.entry.token { AskpassServer.shared.unregister(token) }
+        if let next = ended.entry.next { next() } else { notify(id, ended.status) }
     }
 
     /// The last thing ssh said, worded for a person when it's a known failure.
@@ -142,6 +166,7 @@ public final class Tunnels: Sendable {
                 return entry
             }
             entry.stopping = true
+            entry.next = nil
             entries[id] = entry
             return entry
         }

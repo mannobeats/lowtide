@@ -17,7 +17,6 @@ final class RemoteStore {
     /// Hosts with a probe started from the page.
     private(set) var probing: Set<String> = []
 
-    @ObservationIgnored private var fleetLoop: Task<Void, Never>?
     private let watchedFile = "fleet-watched.json"
 
     init() {
@@ -42,12 +41,23 @@ final class RemoteStore {
         do {
             let next = try await vault.load()
             if next != snapshot { snapshot = next }
+            hideNames()
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
         loaded = true
         syncFleet()
+    }
+
+    /// Names Privacy Mode hides wherever they appear. Everyday account names
+    /// say nothing about a server and are words elsewhere.
+    func hideNames() {
+        let everyday: Set = ["root", "admin", "administrator", "user", "ubuntu", "debian", "centos", "fedora", "ec2-user", "git", "deploy",
+                             "opc", "core", "test", "guest"]
+        PrivacyMask.add(snapshot.hosts.flatMap { [$0.name, $0.hostname] + (everyday.contains($0.username.lowercased()) ? [] : [$0.username]) }
+            + snapshot.forwards.compactMap(\.targetHost).filter { !["localhost", "127.0.0.1", "::1"].contains($0) }
+            + snapshot.groups.map(\.name) + snapshot.identities.map(\.name))
     }
 
     /// Runs a vault change, reloads, and says what failed.
@@ -185,6 +195,10 @@ final class RemoteStore {
 
     func start(_ forward: PortForward, quiet: Bool = false) {
         guard !isRunning(forward) else { return }
+        open(forward, quiet: quiet)
+    }
+
+    private func open(_ forward: PortForward, quiet: Bool) {
         guard let host = host(forward.hostID) else {
             if !quiet { Toasts.shared.show("Couldn't start \(forward.name)", detail: "Its host no longer exists.", tone: .bad) }
             return
@@ -199,6 +213,14 @@ final class RemoteStore {
     }
 
     func stop(_ forward: PortForward) { Tunnels.shared.stop(forward.id) }
+
+    func toggle(_ forward: PortForward) { isRunning(forward) ? stop(forward) : start(forward) }
+
+    /// Stops a running forward and brings it back as it is now saved.
+    func restart(_ forward: PortForward) {
+        stop(forward)
+        open(forward, quiet: false)
+    }
 
     func stop(forwards: [PortForward]) {
         for forward in forwards { Tunnels.shared.stop(forward.id) }
@@ -272,10 +294,7 @@ final class RemoteStore {
     /// Keeps the monitor's list in step with the saved hosts and the picks.
     func syncFleet() {
         let targets = snapshot.hosts.filter { watched.contains($0.id) }.map(target)
-        Task {
-            await FleetMonitor.shared.watch(targets)
-            await refreshFleet()
-        }
+        Task { await FleetMonitor.shared.watch(targets) }
     }
 
     func refreshFleet() async {
@@ -290,23 +309,5 @@ final class RemoteStore {
         probing.insert(host.id)
         _ = await FleetMonitor.shared.probe(target(host))
         probing.remove(host.id)
-        await refreshFleet()
-    }
-
-    /// Polls the monitor: often while a Fleet view is open, rarely otherwise.
-    func startFleetPolling() {
-        guard fleetLoop == nil else { return }
-        fleetLoop = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshFleet()
-                let fast = AppModel.shared.page == .hosts
-                try? await Task.sleep(for: .seconds(fast ? 5 : 30))
-            }
-        }
-    }
-
-    func stopFleetPolling() {
-        fleetLoop?.cancel()
-        fleetLoop = nil
     }
 }

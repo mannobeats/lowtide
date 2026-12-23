@@ -82,6 +82,33 @@ public enum CommandHistory {
         return Array(([next] + rest).prefix(2000))
     }
 
+    /// A folder commands ran in on this Mac.
+    public struct Place: Identifiable, Equatable, Sendable {
+        public var path: String
+        /// Milliseconds since 1970.
+        public var lastUsedAt: Int
+        public var id: String { path }
+    }
+
+    /// The folders last worked in, newest first; the home folder is where a
+    /// new terminal starts anyway, and temporary ones don't last.
+    public static func recentPlaces(limit: Int, db: SQLiteDatabase? = Vault.shared, home: String = Paths.home.path) async -> [Place] {
+        guard let db else { return [] }
+        let rows = (try? await db.query("""
+            SELECT cwd, MAX(last_used_at) AS used FROM command_history WHERE context_key = 'local' AND cwd != ''
+            GROUP BY cwd ORDER BY used DESC LIMIT 60
+            """)) ?? []
+        var places: [Place] = []
+        for row in rows {
+            guard places.count < limit, let path = row.string("cwd"), path != home, path != "/",
+                  !path.hasPrefix("/tmp"), !path.hasPrefix("/private/"), !path.hasPrefix("/var/") else { continue }
+            var folder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &folder), folder.boolValue else { continue }
+            places.append(Place(path: path, lastUsedAt: row.int("used") ?? 0))
+        }
+        return places
+    }
+
     // MARK: Shell history files
 
     /// The newest 500 distinct commands from zsh and bash history, newest first.
