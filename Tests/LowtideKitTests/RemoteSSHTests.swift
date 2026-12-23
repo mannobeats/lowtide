@@ -203,7 +203,7 @@ import Testing
         #expect(SnippetRuns.hosts(for: [.allHosts], in: r).count == 4)
         #expect(SnippetRuns.hosts(for: [.local], in: r).isEmpty)
         #expect(SnippetRuns.summary([], in: r) == "Choose targets when running")
-        #expect(SnippetRuns.summary([.local, .group("api")], in: r) == "Local · 2 hosts")
+        #expect(SnippetRuns.summary([.local, .group("api")], in: r) == "This Mac · 2 hosts")
         #expect(SnippetRuns.summary([.allHosts], in: r) == "All hosts (4)")
         var picked = SnippetRuns.toggle(.host("api1"), in: [.local])
         #expect(picked == [.local, .host("api1")])

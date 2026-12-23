@@ -119,12 +119,14 @@ private struct FleetCard: View {
                     }
                 }
                 .frame(height: 44, alignment: .topLeading)
+                // Nothing read yet: three empty bars would say nothing.
                 HStack(spacing: Space.md) {
                     ShareMeter("Load", share: snapshot?.loadShare, text: snapshot?.load.map { String(format: "%.2f", $0[0]) })
                     ShareMeter("Memory", share: snapshot?.memShare)
                     ShareMeter("Disk", share: snapshot?.diskShare)
                 }
-                .opacity(server.state == .ok ? 1 : 0.4)
+                .opacity(snapshot == nil ? 0 : server.state == .ok ? 1 : 0.4)
+                .accessibilityHidden(snapshot == nil)
                 footnote
             }
             .padding(Space.lg)
@@ -152,6 +154,8 @@ private struct FleetCard: View {
             if let event = server.events.last, event.t > Date().addingTimeInterval(-3600), server.state == .ok {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9))
                 Text(event.text.masked)
+            } else if server.troubled {
+                Text(server.lastOK.map { "Last seen \($0.formatted(.relative(presentation: .named)))" } ?? "Never reached")
             } else {
                 Text(Fleet.facts(server) ?? " ")
             }
@@ -245,18 +249,40 @@ private struct ServerDetail: View {
             if let snapshot = server.snapshot {
                 vitals(snapshot).opacity(server.state == .ok ? 1 : 0.55)
                 if !server.events.isEmpty { Pane("Out of the ordinary", subtitle: "\(server.events.count)") { events } }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: Space.lg, alignment: .top)], alignment: .leading, spacing: Space.lg) {
-                    Pane("Listening", subtitle: "\(snapshot.listeners.count)") { listeners(snapshot) }
-                    Pane("Talking to", subtitle: "\(snapshot.peers.count)" + (snapshot.countries.isEmpty ? "" : " · " + Fleet.countriesLabel(snapshot.countries))) {
-                        peers(snapshot)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: Space.lg) {
+                        VStack(spacing: Space.lg) {
+                            listening(snapshot)
+                            signedIn(snapshot)
+                        }
+                        .frame(minWidth: 340)
+                        talking(snapshot).frame(minWidth: 340)
                     }
-                    Pane("Signed in", subtitle: snapshot.failedLogins.map { $0 == 0 ? "" : "\(LowtideKitFormat.count($0, "failed login")) this hour" }) {
-                        users(snapshot)
+                    VStack(spacing: Space.lg) {
+                        listening(snapshot)
+                        talking(snapshot)
+                        signedIn(snapshot)
                     }
                 }
             } else if !server.troubled {
                 SkeletonRows(count: 4, rowHeight: 44).card()
             }
+        }
+    }
+
+    private func listening(_ snapshot: Fleet.Snapshot) -> some View {
+        Pane("Listening", subtitle: "\(snapshot.listeners.count)") { listeners(snapshot) }
+    }
+
+    private func talking(_ snapshot: Fleet.Snapshot) -> some View {
+        Pane("Talking to", subtitle: "\(snapshot.peers.count)" + (snapshot.countries.isEmpty ? "" : " · " + Fleet.countriesLabel(snapshot.countries))) {
+            peers(snapshot)
+        }
+    }
+
+    private func signedIn(_ snapshot: Fleet.Snapshot) -> some View {
+        Pane("Signed in", subtitle: snapshot.failedLogins.map { $0 == 0 ? "" : "\(LowtideKitFormat.count($0, "failed login")) this hour" }) {
+            users(snapshot)
         }
     }
 
@@ -295,7 +321,7 @@ private struct ServerDetail: View {
 
     private func listeners(_ s: Fleet.Snapshot) -> some View {
         rows(s.listeners, empty: "Nothing") { l in
-            Text("\(l.port)").font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink.color).frame(width: 48, alignment: .leading)
+            Text(verbatim: "\(l.port)").font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink.color).frame(width: 48, alignment: .leading)
             Text(l.process ?? l.proto).foregroundStyle(palette.ink2.color)
             Spacer(minLength: Space.sm)
             if Fleet.isLocal(l.address) {

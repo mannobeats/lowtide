@@ -123,8 +123,20 @@ extension View {
         textFieldStyle(.roundedBorder).controlSize(.large).font(.ui(.sm))
     }
 
+    /// A menu of choices as wide as the fields around it, in ink: color is
+    /// for the one action.
+    func devPicker() -> some View { modifier(DevPicker()) }
+
     /// A text editor on the sheets' ground.
     func devEditor(height: CGFloat) -> some View { modifier(DevEditor(height: height)) }
+}
+
+private struct DevPicker: ViewModifier {
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        content.labelsHidden().pickerStyle(.menu).controlSize(.large).buttonSizing(.flexible).tint(palette.ink2.color)
+    }
 }
 
 private struct DevEditor: ViewModifier {

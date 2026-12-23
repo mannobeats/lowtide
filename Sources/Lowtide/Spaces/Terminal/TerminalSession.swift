@@ -157,7 +157,27 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     private(set) var fullScreen = false
     @ObservationIgnored private(set) var viewport = Viewport()
 
-    struct Viewport { var top = 0; var rows = 0; var alternate = false }
+    struct Viewport { var top = 0; var rows = 0; var columns = 0; var alternate = false }
+
+    /// One cell. The caret has its size, unless it stands on a wide
+    /// character and is two of them.
+    var cell: CGSize {
+        let caret = view.caretFrame.size
+        guard caret.width > 0, viewport.columns > 0 else { return caret }
+        let single = view.getOptimalFrameSize().width / CGFloat(viewport.columns)
+        return CGSize(width: caret.width > single * 1.5 ? caret.width / 2 : caret.width, height: caret.height)
+    }
+
+    /// Where the caret stands, from the top left of the view. Read from the
+    /// buffer: the drawn caret is a frame behind what was typed.
+    var caretRect: CGRect {
+        let cell = cell
+        guard cell.height > 0, let now = view.terminalContentSnapshot(region: .rows(0..<0)) else {
+            return CGRect(x: 8, y: 8, width: 8, height: 16)
+        }
+        return CGRect(x: CGFloat(now.cursorColumn) * cell.width, y: CGFloat(now.cursorRow - now.liveTopRow) * cell.height,
+                      width: cell.width, height: cell.height)
+    }
 
     @ObservationIgnored var caretBlinks = true { didSet { caretMoved() } }
     @ObservationIgnored private var caretRest: Task<Void, Never>?
@@ -223,7 +243,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     // MARK: Lifecycle
 
     /// Starts the process once the view has its real size.
-    func start() {
+    func start(again: Bool = false) {
         guard process.shellPid == 0, !exited else { return }
         let command = tab.command ?? SessionStore.defaultShell()
         var env = Self.environment()
@@ -238,7 +258,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         let execName = isShell ? "-" + (command.program as NSString).lastPathComponent : nil
         let args = isShell ? [] : command.args
         if isShell, TerminalSettings.shared.marks { env.merge(ShellIntegration.environment(shell: command.program, current: env)) { _, new in new } }
-        let directory = command.cwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? Paths.home.path
+        // Started again, a shell opens where the last one stood.
+        let directory = [again ? cwd : nil, command.cwd].compactMap(\.self).first { FileManager.default.fileExists(atPath: $0) } ?? Paths.home.path
         cwd = directory
         process.startProcess(executable: command.program, args: args,
                              environment: env.map { "\($0.key)=\($0.value)" }, execName: execName,
@@ -272,7 +293,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         process = LocalProcess(delegate: bridge, dispatchQueue: DispatchQueue(label: "terminal.\(tab.id)"))
         view.feed(text: "\u{1b}[0m\r\n")
         store?.sessionRestarted(id)
-        start()
+        start(again: isLocal)
         focus()
     }
 
@@ -328,6 +349,11 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         runningTask?.cancel()
         running = nil
         programTitle = nil
+        if tracker.running != nil, let now = view.terminalContentSnapshot(region: .rows(0..<0)) {
+            tracker.shellEnded(code, row: now.cursorRow)
+            last = tracker.latest
+            decor.refresh()
+        }
         if !inFront { report(code == 0 ? .done : .failed) }
         store?.sessionExited(id)
     }
@@ -545,7 +571,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     /// The block under a point of the view: the command standing or printing there.
     func block(at point: CGPoint) -> CommandBlock? {
-        let height = view.caretFrame.height
+        let height = cell.height
         guard height > 0, !viewport.alternate else { return nil }
         let row = viewport.top + Int((view.bounds.height - point.y) / height)
         return tracker.blocks.last { block in
@@ -594,7 +620,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         let alternate = now.inputState.isAlternateBuffer
         let position = alternate || hidden <= 0 ? 1 : view.scrollPosition
         viewport = Viewport(top: position >= 1 ? now.liveTopRow : oldest + Int((position * Double(hidden)).rounded()),
-                            rows: now.dimensions.rows, alternate: alternate)
+                            rows: now.dimensions.rows, columns: now.dimensions.cols, alternate: alternate)
         if fullScreen != alternate { fullScreen = alternate }
         let up = viewport.top < now.liveTopRow
         if scrolledUp != up { scrolledUp = up }
@@ -669,7 +695,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     // MARK: Links
 
     func link(at point: CGPoint) -> String? {
-        let cell = view.caretFrame.size
+        let cell = cell
         guard cell.width > 0, cell.height > 0 else { return nil }
         let row = viewport.top + Int((view.bounds.height - point.y) / cell.height), column = Int(point.x / cell.width)
         guard let cells = view.terminalContentSnapshot(region: .rows(row..<(row + 1)))?.rows.first?.cells else { return nil }
@@ -822,7 +848,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             ghost = nil
             return
         }
-        ghost = (String(insert.dropFirst(typed.count)), view.caretFrame)
+        ghost = (String(insert.dropFirst(typed.count)), caretRect)
     }
 
     func accept(_ suggestion: TerminalSuggestion) {
@@ -865,7 +891,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
             credentialPickerOpen = false
         } else if preferredCredential(for: prompt) != nil {
             // Only an obviously matching credential is offered at once; the
-            // full list stays behind ⇧⌘P so remote output can't fish for it.
+            // full list stays behind ⌥⌘F so remote output can't fish for it.
             credentialPickerOpen = true
         }
     }

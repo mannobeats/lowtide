@@ -126,6 +126,12 @@ public struct CommandTracker: Equatable, Sendable {
         blocks[index].command = command
     }
 
+    /// The shell is gone, and with it the command that ended it (`exit 3`).
+    public mutating func shellEnded(_ code: Int32?, row: Int, date: Date = .now) {
+        _ = finish(code, at: .init(row: row), date: date)
+        prompt = nil
+    }
+
     private func isEnd(_ mark: ShellMarkScanner.Mark) -> Bool {
         if case .finished = mark { return true }
         return false
@@ -188,6 +194,6 @@ public struct CommandTracker: Equatable, Sendable {
             kept.append(block)
         }
         blocks = kept.reversed()
-        if prompt != nil { prompt = nil }
+        if prompt != nil { prompt = lines.last { $0.row <= bottom }?.row }
     }
 }

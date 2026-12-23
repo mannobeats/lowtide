@@ -57,7 +57,7 @@ final class TerminalDecor: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let view = session.view
-        let cell = view.caretFrame.size
+        let cell = session.cell
         guard cell.width > 0, cell.height > 0 else { return }
         drawMarks(session, view: view, cell: cell)
         drawCovers(session, view: view, cell: cell)

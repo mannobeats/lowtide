@@ -40,10 +40,8 @@ final class RemoteStore {
         }
         do {
             let next = try await vault.load()
-            if next != snapshot {
-                snapshot = next
-                hideNames()
-            }
+            if next != snapshot { snapshot = next }
+            hideNames()
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -54,7 +52,7 @@ final class RemoteStore {
 
     /// Names Privacy Mode hides wherever they appear. Everyday account names
     /// say nothing about a server and are words elsewhere.
-    private func hideNames() {
+    func hideNames() {
         let everyday: Set = ["root", "admin", "administrator", "user", "ubuntu", "debian", "centos", "fedora", "ec2-user", "git", "deploy",
                              "opc", "core", "test", "guest"]
         PrivacyMask.add(snapshot.hosts.flatMap { [$0.name, $0.hostname] + (everyday.contains($0.username.lowercased()) ? [] : [$0.username]) }

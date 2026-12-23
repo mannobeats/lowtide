@@ -30,15 +30,18 @@ public final class Tunnels: Sendable {
     init(program: String = SSHCommand.program) { self.program = program }
 
     private let state = OSAllocatedUnfairLock<[String: Entry]>(initialState: [:])
-    private let observer = OSAllocatedUnfairLock<(@Sendable (String, Status?) -> Void)?>(initialState: nil)
+    /// In a struct on purpose: a bare closure in a lock is wrapped once more
+    /// each time it is read, until calling it overflows the stack.
+    private struct Observer: Sendable { var tell: (@Sendable (String, Status?) -> Void)? }
+    private let observer = OSAllocatedUnfairLock(initialState: Observer())
 
     /// Called on any thread whenever a forward's status changes (nil: stopped).
     public func observe(_ handler: @escaping @Sendable (String, Status?) -> Void) {
-        observer.withLock { $0 = handler }
+        observer.withLock { $0.tell = handler }
     }
 
     private func notify(_ id: String, _ status: Status?) {
-        observer.withLock { $0 }?(id, status)
+        observer.withLock { $0.tell }?(id, status)
     }
 
     public func status(_ id: String) -> Status? { state.withLock { $0[id]?.status } }

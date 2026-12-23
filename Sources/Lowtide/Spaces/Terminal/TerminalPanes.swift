@@ -257,6 +257,7 @@ private struct EndedPill: View {
         .padding(.leading, Space.md)
         .padding(.trailing, 6)
         .frame(height: 42)
+        .fixedSize()
         .overlaySurface(radius: 21)
     }
 }
@@ -270,7 +271,7 @@ private struct OverheadCommand: View {
     var body: some View {
         if let block = session.overhead {
             Button { session.scroll(to: block) } label: {
-                HStack(spacing: Space.sm) {
+                HStack(spacing: 0) {
                     Circle().fill((block.failed ? palette.bad : block.running ? palette.brand : palette.ink4).color)
                         .frame(width: 6, height: 6)
                         .frame(width: TerminalDecor.gutter)
@@ -280,6 +281,7 @@ private struct OverheadCommand: View {
                     Spacer(minLength: Space.md)
                     if !block.running {
                         Text(TerminalTime.short(block.duration())).font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                            .padding(.trailing, Space.sm)
                     }
                     Image(systemName: "arrow.up").font(.system(size: 10, weight: .medium)).foregroundStyle(palette.ink3.color)
                 }
@@ -334,7 +336,7 @@ struct TerminalSlot: NSViewRepresentable {
     let session: TerminalSession
 
     /// Room around the text; the margin on the left holds the marks.
-    static let insets = EdgeInsets(top: 8, leading: TerminalDecor.gutter, bottom: 6, trailing: 4)
+    static let insets = EdgeInsets(top: 8, leading: TerminalDecor.gutter, bottom: 6, trailing: 12)
 
     func makeNSView(context: Context) -> SlotView {
         let slot = SlotView()
@@ -426,7 +428,7 @@ private struct Overlays: View {
 
     var body: some View {
         GeometryReader { geo in
-            let caret = caretRect(in: geo.size)
+            let caret = session.caretRect
             ZStack(alignment: .topLeading) {
                 if let ghost = session.ghost, focused {
                     Text(ghost.text)
@@ -465,15 +467,6 @@ private struct Overlays: View {
             .animation(Motion.fast, value: session.suggestions.isEmpty)
             .animation(Motion.fast, value: store.findOpen)
         }
-    }
-
-    /// The caret in the slot's top-left coordinates.
-    private func caretRect(in size: CGSize) -> CGRect {
-        let view = session.view
-        let frame = view.caretFrame
-        guard frame != .zero else { return CGRect(x: 8, y: 8, width: 8, height: 16) }
-        let y = view.isFlipped ? frame.minY : view.bounds.height - frame.maxY
-        return CGRect(x: frame.minX, y: y, width: frame.width, height: frame.height)
     }
 }
 
@@ -593,7 +586,7 @@ private struct FindBar: View {
     }
 }
 
-/// Offers saved credentials only while the shell asks for a secret; ⇧⌘P
+/// Offers saved credentials only while the shell asks for a secret; ⌥⌘F
 /// opens the list at any time.
 private struct CredentialPicker: View {
     @Environment(\.palette) private var palette
@@ -613,7 +606,7 @@ private struct CredentialPicker: View {
             case .password:
                 let account = Identity.passwordAccount(identity.id)
                 return Option(id: account, label: identity.name,
-                              meta: identity.username.map { AppModel.shared.privacy ? "Password" : "Password · \($0)" } ?? "Password", preferred: account == preferred)
+                              meta: identity.username.map { "Password · \($0)" } ?? "Password", preferred: account == preferred)
             case .sshKey where identity.hasPassphrase:
                 let account = Identity.passphraseAccount(identity.id)
                 return Option(id: account, label: identity.name, meta: "SSH key passphrase", preferred: account == preferred)
@@ -634,7 +627,7 @@ private struct CredentialPicker: View {
                     HStack(spacing: Space.sm) {
                         NavIcon("credentials", size: 14).foregroundStyle(palette.brand.color)
                         Text("Fill password").font(.ui(.sm))
-                        KeyCap(keys: "⇧⌘P")
+                        KeyCap(keys: "⌥⌘F")
                     }
                     .padding(.horizontal, Space.md)
                     .frame(height: 34)
@@ -642,7 +635,7 @@ private struct CredentialPicker: View {
                 }
                 .buttonStyle(.plain)
                 .overlaySurface(radius: 17)
-                .help("Saved credentials (⇧⌘P)")
+                .help("Saved credentials (⌥⌘F)")
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
             }
         }
@@ -692,7 +685,7 @@ private struct CredentialRow: View {
                 NavIcon("credentials", size: 16).foregroundStyle((option.preferred ? palette.brand : palette.ink3).color)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.label.masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).privacyBlur()
-                    Text(option.preferred ? "Suggested · \(option.meta)" : option.meta)
+                    Text((option.preferred ? "Suggested · \(option.meta)" : option.meta).masked)
                         .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
                 Spacer(minLength: 0)

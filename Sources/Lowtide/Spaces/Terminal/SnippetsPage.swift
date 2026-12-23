@@ -93,6 +93,8 @@ struct CodePreview: View {
     @Environment(\.palette) private var palette
     let code: String
     var lines = 3
+    /// A card's fixed height; free when nil.
+    var height: CGFloat?
 
     var body: some View {
         Text(code.trimmingCharacters(in: .whitespacesAndNewlines).masked)
@@ -103,6 +105,7 @@ struct CodePreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.md)
             .padding(.vertical, Space.md)
+            .frame(height: height, alignment: .topLeading)
             .background(Color(nsColor: TerminalColors.current.background), in: .rect(cornerRadius: Radius.md, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.line.color).allowsHitTesting(false))
     }
@@ -132,9 +135,7 @@ private struct SnippetCard: View {
                 IconMenu("ellipsis", help: "More") { items }.opacity(hovering ? 1 : 0)
             }
             .frame(height: 24)
-            CodePreview(code: snippet.content, lines: 3)
-                .frame(height: 78, alignment: .top)
-                .clipped()
+            CodePreview(code: snippet.content, lines: 3, height: 78)
             HStack(spacing: Space.sm) {
                 status
                 Spacer(minLength: Space.sm)

@@ -129,8 +129,23 @@ import Testing
         // Narrower: the first listing now takes four rows.
         tracker.reanchor([(0, "~ %   ls"), (1, "a long line that wraps"), (5, "~ % ls"), (6, "b"), (7, "c"), (8, "~ %")], columns: 20, bottom: 8)
         #expect(tracker.blocks.map(\.rows) == [.init(prompt: 0, output: 1, end: 5), .init(prompt: 5, output: 6, end: 8)])
+        // The waiting prompt is known again: a command long enough to wrap
+        // is marked where it starts, not on its second row.
+        #expect(tracker.prompt == 8)
+        tracker.apply(.command("echo a long one"), at: .init(row: 10, columns: 20), anchor: ["~ % echo a long one"])
+        #expect(tracker.blocks.last?.rows?.prompt == 8)
+        tracker.apply(.finished(0), at: .init(row: 11, columns: 20))
         tracker.reanchor([(0, "nothing like it")], columns: 10, bottom: 1)
         #expect(tracker.blocks.isEmpty)
+    }
+
+    @Test func exitEndsItsOwnCommand() {
+        var tracker = CommandTracker()
+        tracker.apply(.prompt, at: at(0))
+        tracker.apply(.command("exit 3"), at: at(1))
+        tracker.shellEnded(3, row: 1)
+        #expect(tracker.running == nil)
+        #expect(tracker.latest?.exitCode == 3)
     }
 
     // MARK: The shell itself

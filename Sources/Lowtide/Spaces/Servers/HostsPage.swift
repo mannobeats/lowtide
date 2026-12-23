@@ -98,10 +98,20 @@ private struct HostList: View {
         }
         let byGroup = Dictionary(grouping: hosts) { host in host.groupID.flatMap { names[$0] == nil ? nil : $0 } ?? "" }
         var out = remote.groupTree.compactMap { item in
-            byGroup[item.group.id].map { Section(id: item.group.id, title: item.group.name, hosts: $0) }
+            byGroup[item.group.id].map { Section(id: item.group.id, title: path(of: item.group), hosts: $0) }
         }
         if let rest = byGroup[""] { out.append(Section(id: "", title: out.isEmpty ? nil : "Ungrouped", hosts: rest)) }
         return out
+    }
+
+    /// "Production › Europe": a subgroup's name alone doesn't say whose it is.
+    private func path(of group: HostGroup) -> String {
+        var names = [group.name], seen: Set = [group.id], parent = remote.group(group.parentID)
+        while let next = parent, seen.insert(next.id).inserted {
+            names.insert(next.name, at: 0)
+            parent = remote.group(next.parentID)
+        }
+        return names.joined(separator: " › ")
     }
 
     private var selected: [RemoteHost] { remote.snapshot.hosts.filter { selection.ids.contains($0.id) } }
@@ -357,7 +367,7 @@ struct HostEditor: View {
                         Divider()
                         Text("New password…").tag(Self.newPassword)
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
                 DevField("Group") {
                     Picker("Group", selection: $draft.groupID) {
@@ -366,7 +376,7 @@ struct HostEditor: View {
                             Text(String(repeating: "   ", count: item.depth) + item.group.name.masked).tag(Optional(item.group.id))
                         }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
             }
             if draft.newPassword {
@@ -386,7 +396,7 @@ struct HostEditor: View {
                             Text(host.name.masked).tag(Optional(host.id))
                         }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
                 DevField("Tags") { TextField("production, api", text: $draft.tags).devField() }
             }
@@ -650,7 +660,7 @@ private struct GroupSheet: View {
                         Text(String(repeating: "   ", count: item.depth) + item.group.name.masked).tag(Optional(item.group.id))
                     }
                 }
-                .labelsHidden()
+                .devPicker()
             }
             HStack(alignment: .top, spacing: Space.sm) {
                 DevField("Credential") {
@@ -658,14 +668,14 @@ private struct GroupSheet: View {
                         Text("None").tag(String?.none)
                         ForEach(remote.snapshot.identities) { identity in Text(identity.name.masked).tag(Optional(identity.id)) }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
                 DevField("Jump host") {
                     Picker("Jump host", selection: $draft.jumpHostID) {
                         Text("None").tag(String?.none)
                         ForEach(remote.snapshot.hosts) { host in Text(host.name.masked).tag(Optional(host.id)) }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
             }
             Text("For every host in it without its own").font(.ui(.xs)).foregroundStyle(palette.ink3.color)

@@ -204,7 +204,7 @@ private struct IdentitySheet: View {
                             Text("Choose a key…").tag("")
                             ForEach(found) { key in Text(key.name).tag(key.path) }
                         }
-                        .labelsHidden()
+                        .devPicker()
                     }
                 }
                 DevField("Private key") {
@@ -319,7 +319,7 @@ private struct KeyDeploymentSheet: View {
                     Text("Choose…").tag(String?.none)
                     ForEach(remote.snapshot.hosts) { host in Text("\(host.name) · \(host.username)@\(host.hostname)".masked).tag(Optional(host.id)) }
                 }
-                .labelsHidden()
+                .devPicker()
             }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)

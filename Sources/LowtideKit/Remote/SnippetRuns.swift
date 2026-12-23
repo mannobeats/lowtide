@@ -18,10 +18,10 @@ public enum SnippetRuns {
         return resolution.hosts.filter { ids.contains($0.id) || inGroups.contains($0.id) }
     }
 
-    /// "Local · 3 hosts", or what to do when nothing is saved.
+    /// "This Mac · 3 hosts", or what to do when nothing is saved.
     public static func summary(_ targets: Set<SnippetTarget>, in resolution: HostResolution) -> String {
         var labels: [String] = []
-        if targets.contains(.local) { labels.append("Local") }
+        if targets.contains(.local) { labels.append("This Mac") }
         if targets.contains(.allHosts) {
             labels.append("All hosts (\(resolution.hosts.count))")
         } else {

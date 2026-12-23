@@ -320,7 +320,7 @@ private struct ForwardSheet: View {
                         Text("Choose…").tag("")
                         ForEach(remote.snapshot.hosts) { host in Text(host.name.masked).tag(host.id) }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
             }
             HStack(alignment: .top, spacing: Space.sm) {

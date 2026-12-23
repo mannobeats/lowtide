@@ -97,8 +97,12 @@ final class SessionStore {
 
     func focusPane(_ id: String) {
         guard workspace.tab(id) != nil else { return }
+        let moved = workspace.focusedPane != id
         workspace.setFocus(id)
         if workspace.activeID != workspace.root(of: id) { workspace.activeID = workspace.root(of: id) }
+        guard moved else { return }
+        // A search is its pane's own, and its field would keep the keyboard.
+        if findOpen { closeFind() } else { focusSoon() }
     }
 
     /// The tab in front changed: its news has been seen, its search is its own.
@@ -298,6 +302,7 @@ final class SessionStore {
     private func followPrivacy() {
         withObservationTracking { _ = AppModel.shared.privacy } onChange: {
             Task { @MainActor in
+                RemoteStore.shared.hideNames()
                 for session in SessionStore.shared.sessions.values { session.decor.refresh() }
                 SessionStore.shared.followPrivacy()
             }
@@ -431,7 +436,8 @@ final class SessionStore {
         case ([.command], kVK_ANSI_Equal, _), ([.command, .shift], kVK_ANSI_Equal, _): TerminalSettings.shared.bigger()
         case ([.command], kVK_ANSI_Minus, _): TerminalSettings.shared.smaller()
         case ([.command], kVK_ANSI_0, _): TerminalSettings.shared.actualSize()
-        case ([.command, .shift], _, "p"):
+        // Not ⇧⌘P: that is Privacy Mode, here as everywhere.
+        case ([.command, .option], _, "f"):
             guard let session = focusedSession, !session.exited else { return false }
             session.credentialPickerOpen.toggle()
         default:

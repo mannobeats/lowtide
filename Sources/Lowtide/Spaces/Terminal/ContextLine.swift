@@ -18,7 +18,7 @@ struct ContextLine: View {
             Spacer(minLength: Space.md)
             if let running = session.running {
                 RunningCommand(session: session, running: running)
-            } else if let receipt = TerminalSessions.shared.receipt(session.id) {
+            } else if let receipt = TerminalSessions.shared.receipt(session.id), tells(receipt) {
                 ReceiptChip(receipt: receipt, last: matching(receipt))
             } else if let last = session.last {
                 LastCommand(session: session, block: last)
@@ -48,6 +48,15 @@ struct ContextLine: View {
                 }
             }
         }
+    }
+
+    /// Whether the receipt still has something to say: a finding stays until
+    /// it is dismissed; a tally only while it is about the newest command,
+    /// and only when it counted something.
+    private func tells(_ receipt: TerminalSessions.Receipt) -> Bool {
+        if receipt.verdict != .info { return true }
+        guard receipt.summary != "0 hosts · 0 files" else { return false }
+        return session.last == nil || matching(receipt) != nil
     }
 
     /// The receipt is about the command that just ended here.
@@ -204,7 +213,7 @@ private struct ReceiptChip: View {
                         : last?.failed == true ? "xmark" : "checkmark")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(tone.color(palette).color)
                     if let last, last.failed, let code = last.exitCode { Text("exit \(code)").foregroundStyle(palette.bad.color) }
-                    Text(TerminalTime.short(receipt.ended.timeIntervalSince(receipt.started))).monospacedDigit()
+                    Text(TerminalTime.short(last?.duration() ?? receipt.ended.timeIntervalSince(receipt.started))).monospacedDigit()
                     Text(receipt.summary.masked).lineLimit(1)
                 }
                 .foregroundStyle((hovering ? palette.ink : receipt.verdict == .info ? palette.ink3 : palette.ink2).color)

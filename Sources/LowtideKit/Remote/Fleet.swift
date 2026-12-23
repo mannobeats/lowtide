@@ -385,12 +385,21 @@ public enum Fleet {
     static func classify(status: Int32?, stdout: String, stderr: String) -> Outcome {
         if stdout.contains("@@end") { return .ok(stdout) }
         if ["Permission denied", "no more authentication methods", "passphrase"].contains(where: stderr.contains) {
-            return .needsKey("Sign-in failed. Background checks can't type: give this host a key or a saved password, or add its key to ssh-agent.")
+            return .needsKey("Needs a key or a saved password")
         }
         let last = stderr.split(separator: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         if last.isEmpty { return .unreachable("ssh exited with \(status.map(String.init) ?? "a signal")") }
-        return .unreachable(last)
+        return .unreachable(plain(last))
+    }
+
+    /// ssh's last line without what the card already says: "ssh: connect to
+    /// host web-1 port 22: Connection refused" is "Connection refused".
+    static func plain(_ line: String) -> String {
+        guard line.hasPrefix("ssh: "), let cut = line.range(of: ": ", options: .backwards) else { return line }
+        let reason = String(line[cut.upperBound...])
+        // "Could not resolve hostname web-1: nodename nor servname provided…"
+        return line.contains("Could not resolve hostname") ? "Name not found" : reason
     }
 
     /// A folder only this user can enter, for the shared connections'
@@ -424,14 +433,17 @@ public actor FleetMonitor {
     private var changed: (@Sendable () -> Void)?
     private let baselineFile = "fleet-baseline.json"
 
-    private static let geo = OSAllocatedUnfairLock<(@Sendable (String) -> Fleet.Place?)?>(initialState: nil)
+    /// In a struct on purpose: a bare closure in a lock is wrapped once more
+    /// each time it is read, until calling it overflows the stack.
+    private struct Lookup: Sendable { var place: (@Sendable (String) -> Fleet.Place?)? }
+    private static let geo = OSAllocatedUnfairLock(initialState: Lookup())
 
     /// Where an address is (country, organisation), from the app's geo database.
     public static func setGeoLookup(_ lookup: @escaping @Sendable (String) -> Fleet.Place?) {
-        geo.withLock { $0 = lookup }
+        geo.withLock { $0.place = lookup }
     }
 
-    static func place(_ ip: String) -> Fleet.Place? { geo.withLock { $0 }?(ip) }
+    static func place(_ ip: String) -> Fleet.Place? { geo.withLock { $0.place }?(ip) }
 
     private let read: @Sendable (Fleet.Target) async -> Fleet.Outcome
 
@@ -610,7 +622,7 @@ public actor FleetMonitor {
     }
 
     static func locate(_ host: String) async -> Fleet.Place? {
-        guard geo.withLock({ $0 }) != nil else { return nil }
+        guard geo.withLock({ $0.place }) != nil else { return nil }
         return await Task.detached {
             var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0, ai_addrlen: 0,
                                  ai_canonname: nil, ai_addr: nil, ai_next: nil)

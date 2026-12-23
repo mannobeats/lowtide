@@ -93,7 +93,11 @@ import Testing
             Issue.record("expected needsKey")
         }
         #expect(Fleet.classify(status: 255, stdout: "", stderr: "ssh: connect to host h port 22: Operation timed out\n")
-            == .unreachable("ssh: connect to host h port 22: Operation timed out"))
+            == .unreachable("Operation timed out"))
+        #expect(Fleet.classify(status: 255, stdout: "", stderr: "ssh: Could not resolve hostname h: nodename nor servname provided, or not known\n")
+            == .unreachable("Name not found"))
+        #expect(Fleet.classify(status: 255, stdout: "", stderr: "Connection closed by 192.0.2.1 port 22\n")
+            == .unreachable("Connection closed by 192.0.2.1 port 22"))
         #expect(Fleet.classify(status: 255, stdout: "", stderr: "") == .unreachable("ssh exited with 255"))
         if case .ok = Fleet.classify(status: 1, stdout: Self.linux, stderr: "") {} else { Issue.record("expected ok") }
     }
@@ -186,6 +190,14 @@ import Testing
         let before = known
         #expect(Fleet.learn(&known, snapshot).isEmpty)
         #expect(known == before)
+    }
+
+    /// The app crashed after a few thousand peers: each lookup wrapped the
+    /// closure in the lock once more, until calling it overflowed the stack.
+    @Test func lookingUpManyAddressesStaysFlat() {
+        FleetMonitor.setGeoLookup { ip in Fleet.Place(country: ip == "1.1.1.1" ? "AU" : nil, org: nil) }
+        for _ in 0..<20_000 { _ = FleetMonitor.place("8.8.8.8") }
+        #expect(FleetMonitor.place("1.1.1.1")?.country == "AU")
     }
 
     /// An edited forward is stopped and started again; ssh may take a
