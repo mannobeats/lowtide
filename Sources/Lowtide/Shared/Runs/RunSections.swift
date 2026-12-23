@@ -6,13 +6,12 @@ import SwiftUI
 /// Every destination a run reached, each opening to its details.
 struct RunHosts: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let run: Run
 
     var body: some View {
         let dests = run.net.dests
         if dests.isEmpty {
-            QuietNote("No connections were seen while it ran.")
+            QuietNote("No connections seen.")
         } else {
             let install = run.ecosystem?.label
             let odd = dests.filter { !$0.expected }.count
@@ -23,7 +22,7 @@ struct RunHosts: View {
                     let dest = item.value
                     ExpandRow {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(dest.host ?? (privacy ? "•••••••" : dest.ip))
+                            Text(dest.name.masked)
                                 .font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
                             Text([dest.org, dest.country, dest.apps.joined(separator: ", ")].compactMap { $0 }.filter { !$0.isEmpty }
                                 .joined(separator: " · "))
@@ -48,13 +47,12 @@ struct RunHosts: View {
 /// wasn't expected.
 private struct HostFacts: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let dest: RunDest
     let install: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            RunFactRow("Address", privacy ? "•••••••" : dest.ip, mono: true)
+            RunFactRow("Address", dest.ip, mono: true)
             if !dest.ports.isEmpty {
                 RunFactRow(dest.ports.count > 1 ? "Ports" : "Port", dest.ports.map(String.init).joined(separator: ", "), mono: true)
             }
@@ -69,12 +67,8 @@ private struct HostFacts: View {
         .frame(maxWidth: 440, alignment: .leading)
         if let install {
             Text(dest.expected
-                 ? "One of the hosts \(install) installs normally use, or a registry you set up."
-                 : "Not one of \(install)'s usual hosts. Packages can download from their own servers; sending a lot to an unknown host is the part to question.")
-                .foregroundStyle(palette.ink3.color).frame(maxWidth: 520, alignment: .leading)
-        }
-        if dest.bytesIn + dest.bytesOut == 0 {
-            Text("Seen on a process's own socket, so no byte count.")
+                 ? "A usual \(install) host."
+                 : "Not a usual \(install) host. Question it if it was sent a lot.")
                 .foregroundStyle(palette.ink3.color).frame(maxWidth: 520, alignment: .leading)
         }
     }
@@ -91,7 +85,7 @@ struct RunFiles: View {
 
     var body: some View {
         if run.files.total == 0 {
-            QuietNote("No files changed outside caches nobody needs to see.")
+            QuietNote("No files changed.")
         } else {
             VStack(alignment: .leading, spacing: Space.md) {
                 ForEach(run.files.places, id: \.place) { summary in
@@ -112,7 +106,6 @@ struct RunFiles: View {
                         }
                     }
                 }
-                QuietNote("Right-click a path for Open, Quick Look and Copy Path.", small: true)
             }
         }
     }
@@ -133,7 +126,7 @@ private struct GroupRow: View {
         // Older receipts kept only the folder name and its count.
         if group.samples.isEmpty {
             HStack {
-                Text(group.name).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                Text(group.name).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).privacyBlur()
                 Spacer()
                 Text(group.count.formatted()).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
             }
@@ -141,7 +134,7 @@ private struct GroupRow: View {
             .frame(minHeight: 36)
         } else {
             ExpandRow {
-                Text(group.name).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle)
+                Text(group.name).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !detail.isEmpty {
                     Text(detail).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
@@ -158,7 +151,7 @@ private struct GroupRow: View {
                 .padding(.leading, Space.md)
                 .overlay(alignment: .leading) { Rectangle().fill(palette.line.color).frame(width: 1) }
                 if rest > 0 {
-                    Text("and \(LowtideFormat.count(rest, "more file")); the receipt keeps a few of each folder.")
+                    Text("and \(LowtideFormat.count(rest, "more file"))")
                         .foregroundStyle(palette.ink4.color)
                 }
             }
@@ -234,10 +227,9 @@ private struct PackageRow: View {
 
     private var about: String {
         if !scripts.isEmpty {
-            return "Ran its \(scripts.joined(separator: " and ")) script while installing: code from this package ran on your Mac. Processes shows exactly what it started."
+            return "Its \(scripts.joined(separator: " and ")) script ran on this Mac."
         }
-        return package.removed ? "Every file it had here is gone: the install removed it."
-            : "Written to disk. No install script of its own was seen running."
+        return package.removed ? "Removed by this install." : "No install script ran."
     }
 }
 
@@ -257,7 +249,7 @@ struct LeftRunning: View {
                         let child = item.value
                         confirm = ConfirmRequest(
                             title: "Stop this process?",
-                            message: "Sends \(child.name) (\(child.pid)) a request to quit. Unsaved work in that process may be lost.",
+                            message: "Asks \(child.name) (\(child.pid)) to quit. Its unsaved work may be lost.",
                             confirm: "Stop It") { Task { await RunsStore.shared.stop(child) } }
                     }
                 }
@@ -282,8 +274,8 @@ private struct ChildRow: View {
                         Text(reason).font(.ui(.xs)).foregroundStyle((child.severity ?? .info).reasonTone(palette).color)
                     }
                 }
-                Text(child.command).font(.mono(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1).truncationMode(.middle)
-                    .help(child.command)
+                Text(child.command).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                    .help(child.command.masked).privacyBlur()
             }
             Spacer(minLength: Space.sm)
             if let onStop { Button("Stop", action: onStop).buttonStyle(.lowtide(.quiet, size: .small)) }
@@ -390,7 +382,7 @@ private struct ProcRow: View {
                                 .lineLimit(1)
                         }
                     }
-                    Text(proc.command).font(.mono(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1).truncationMode(.middle)
+                    Text(proc.command).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let script = proc.script {
@@ -402,7 +394,7 @@ private struct ProcRow: View {
             }
             .padding(.leading, CGFloat(min(depth, 5)) * 12)
         } detail: {
-            Text(proc.command).font(.mono(.xxs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
+            Text(proc.command).font(.mono(.xxs)).foregroundStyle(palette.ink2.color).textSelection(.enabled).privacyBlur()
             Text(facts(ran)).foregroundStyle(palette.ink3.color)
             Button("Copy Command") { FileActions.copy(proc.command, what: "Command") }
                 .buttonStyle(.lowtide(.secondary, size: .small))

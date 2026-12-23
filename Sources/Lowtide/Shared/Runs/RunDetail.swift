@@ -28,7 +28,6 @@ struct RunDetail: View {
                 }
                 .transition(.opacity)
             }
-            QuietNote("Processes are sampled four times a second and connections read from their sockets, so something that starts and ends in between can slip by. Files are the ones that changed while it ran, which can include another app writing at the same moment.", small: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -42,17 +41,27 @@ struct RunDetail: View {
                 if let ecosystem = run.ecosystem {
                     Text("\(ecosystem.label) install").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 }
+                Spacer(minLength: Space.sm)
+                if run.ecosystem != nil, run.verdict == .alert {
+                    let store = RunsStore.shared, done = store.reviewed.contains(run.id)
+                    Button { withAnimation(Motion.base) { store.review([run.id], !done) } } label: {
+                        Label(done ? "Reviewed" : "Mark as Reviewed", systemImage: done ? "checkmark.circle.fill" : "checkmark")
+                    }
+                    .buttonStyle(.lowtide(done ? .quiet : .primary, size: .small))
+                    .help(done ? "Put it back on the list" : "It's fine: take it off the list")
+                }
             }
             Text(run.command)
                 .font(.mono(.base))
                 .foregroundStyle(palette.ink.color)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .privacyBlur()
             HStack(spacing: Space.xs) {
-                Text("\(run.startedAt.timeOfDay) · \(run.source == .terminal ? "in a terminal of Lowtide" : "started outside Lowtide")")
+                Text("\(run.startedAt.timeOfDay) · \(run.source == .terminal ? "Lowtide terminal" : "another terminal")")
                     .fixedSize()
                 if let cwd = run.cwd {
-                    Text("· \(cwd)").font(.mono(.xxs)).lineLimit(1).truncationMode(.middle).help(cwd)
+                    Text("· \(Paths.tilde(cwd))").font(.mono(.xxs)).lineLimit(1).truncationMode(.middle).help(cwd.masked).privacyBlur()
                 }
             }
             .font(.ui(.xs))
@@ -158,11 +167,12 @@ private struct RunSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
             RunFindings(findings: run.findings, onLook: onLook)
+            RunAnatomy(run: run) { onLook(.processes) }
             LeftRunning(run: run)
             RunPackages(run: run)
             SinceLastTime(run: run, runs: runs)
             if run.findings.isEmpty, run.procs.leftRunning.isEmpty, run.packages.isEmpty {
-                QuietNote("Nothing unusual. Pick Hosts, Processes or Files above for the full record.")
+                QuietNote("Nothing unusual.")
             }
         }
     }
@@ -172,7 +182,6 @@ private struct RunSummary: View {
 /// a new host or package for the same install is the change worth noticing.
 private struct SinceLastTime: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let run: Run
     let runs: [Run]
 
@@ -229,7 +238,7 @@ private struct SinceLastTime: View {
         var line = AttributedString()
         for (index, dest) in dests.enumerated() {
             if index > 0 { line += AttributedString(", ") }
-            var name = AttributedString(dest.host ?? (privacy ? "•••" : dest.ip))
+            var name = AttributedString(dest.name.masked)
             name.font = .mono(.xxs)
             name.foregroundColor = (dest.expected ? palette.ink2 : palette.warn).color
             line += name
