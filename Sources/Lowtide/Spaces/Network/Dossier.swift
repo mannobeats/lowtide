@@ -149,7 +149,7 @@ private struct AppFile: View {
         let model = NetworkModel.shared
         Header(title: ProgramNames.title(app.name), subtitle: [ProgramNames.raw(app.name), app.signature.label].compactMap { $0 }.joined(separator: " · "), badge: NetFormat.level(app.score), icon: app.app ?? app.path)
         Figures(items: [("Now", NetFormat.rate(app.rate)), ("Servers", "\(app.hosts)"),
-                        ("First online", d.firstSeen.map { LowtideFormat.ago($0.date) } ?? "Unknown")])
+                        ("First online", d.firstSeen.map { $0.date.formatted(.dateTime.day().month(.abbreviated)) } ?? "Unknown")])
         if !app.reasons.isEmpty {
           Section(title: "Why this score", meta: "\(app.score) of 100") {
             ForEach(app.reasons, id: \.label) { reason in

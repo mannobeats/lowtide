@@ -29,6 +29,8 @@ final class MapStageView: NSView {
 
     private let root = CALayer()
     private let field = CALayer()
+    /// Fades the land out under the summary and the controls at the top.
+    private let veil = CAGradientLayer()
     private let arcs = CALayer()
     private let packets = CALayer()
     private let places = CALayer()
@@ -55,6 +57,8 @@ final class MapStageView: NSView {
             part.anchorPoint = .zero
             root.addSublayer(part)
         }
+        veil.colors = [0.12, 0.12, 1].map { CGColor(gray: 0, alpha: $0) }
+        field.mask = veil
     }
 
     required init?(coder: NSCoder) { nil }
@@ -101,7 +105,7 @@ final class MapStageView: NSView {
             return remote?.whole == true ? MapCamera(x: size.width / 2, y: size.height / 2, zoom: 1)
                 : scene.frame(size: size, current: current)
         }
-        let points = scene.nodes.filter { hit.nodes.contains($0.id) && ($0.kind != .home || content.target == .home) }.map(\.point)
+        let points = scene.nodes.filter { hit.nodes.contains($0.id) }.map(\.point)
         guard let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
               let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() else { return scene.frame(size: size, current: current) }
         let pad = 90.0, room = size.width - content.inset
@@ -132,6 +136,8 @@ final class MapStageView: NSView {
         CATransaction.setAnimationDuration(Self.flight)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.3, 0, 0.1, 1))
         root.frame = CGRect(origin: .zero, size: content.size)
+        veil.frame = root.bounds
+        veil.locations = [0, NSNumber(value: 44 / content.size.height), NSNumber(value: min(1, 104 / content.size.height))]
         let target = content.target ?? hovered.flatMap { id in content.scene.nodes.first { $0.id == id } }.map(LiveMapView.target)
         let focus = MapFocus(content.scene, target)
         drawField(content, moving: moving)
@@ -346,7 +352,7 @@ final class MapStageView: NSView {
             let left = CGRect(x: at.x - gap - box.width, y: at.y - box.height / 2, width: box.width, height: box.height)
             let free = { (box: CGRect) in !taken.contains { $0.insetBy(dx: -4, dy: -1).intersects(box) } }
             if node.id != hovered, !free(right), !free(left) { continue }
-            let away = node.kind != .home && node.point.x < scene.home.x && left.minX > 4
+            let away = left.minX > 4 && (right.maxX > content.size.width - 4 || node.kind != .home && node.point.x < scene.home.x)
             let spot = away ? (free(left) || !free(right) ? left : right) : !free(right) && free(left) ? left : right
             taken.append(spot)
             seen.insert(node.id)
