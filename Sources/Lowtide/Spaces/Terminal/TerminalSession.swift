@@ -105,7 +105,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     let id: String
     let view: LowtideTerminalView
     @ObservationIgnored weak var store: SessionStore?
-    @ObservationIgnored private var process: LocalProcess!
+    @ObservationIgnored private var process: LocalProcess
     @ObservationIgnored private var bridge: ProcessBridge
     @ObservationIgnored private(set) lazy var decor = TerminalDecor(session: self)
     @ObservationIgnored private var askpassToken: String?
@@ -189,7 +189,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
 
     var contextKey: String { tab.kind == .local ? "local" : "ssh:\(tab.hostID ?? tab.title)" }
     var isLocal: Bool { tab.kind == .local }
-    var pid: pid_t { process?.shellPid ?? 0 }
+    var pid: pid_t { process.shellPid }
 
     init(tab: TerminalTab, store: SessionStore) {
         id = tab.id
@@ -203,6 +203,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         options.termName = "xterm-256color"
         view = LowtideTerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), font: settings.font, options: options)
         bridge = ProcessBridge(feed: view.feedSender, view: view)
+        // Setting the line height below already asks for the size.
+        process = LocalProcess(delegate: bridge, dispatchQueue: DispatchQueue(label: "terminal.\(tab.id)"))
         super.init()
         view.session = self
         view.terminalDelegate = self
@@ -215,7 +217,6 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
         caretBlinks = settings.cursorBlink
         view.acceptFileDrops()
         bridge.session = self
-        process = LocalProcess(delegate: bridge, dispatchQueue: DispatchQueue(label: "terminal.\(tab.id)"))
         applyColors(TerminalColors.current)
     }
 

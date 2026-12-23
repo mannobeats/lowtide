@@ -17,10 +17,10 @@ enum ServersLifecycle {
             Task { @MainActor in RemoteStore.shared.tunnelChanged(id, status) }
         }
         Task {
+            await FleetMonitor.shared.observe { Task { @MainActor in await RemoteStore.shared.refreshFleet() } }
             await remote.load()
             await remote.autoStart()
             await FleetMonitor.shared.start()
-            remote.startFleetPolling()
         }
         StatusMenu.providers.append {
             let running = RemoteStore.shared.forwardStatus.values.filter { if case .running = $0 { true } else { false } }.count
@@ -32,7 +32,7 @@ enum ServersLifecycle {
                 })
             }
             if !down.isEmpty {
-                lines.append(StatusMenu.Line(down.count == 1 ? "\(down[0].name) needs a look" : "\(down.count) servers need a look",
+                lines.append(StatusMenu.Line(down.count == 1 ? "\(down[0].name) needs a look".masked : "\(down.count) servers need a look",
                                              symbol: "exclamationmark.triangle") { AppModel.shared.show(.hosts) })
             }
             return lines
@@ -41,7 +41,6 @@ enum ServersLifecycle {
 
     static func terminate() {
         Tunnels.shared.stopAll()
-        RemoteStore.shared.stopFleetPolling()
         Task { await FleetMonitor.shared.stop() }
         AskpassServer.shared.stop()
     }
@@ -71,8 +70,8 @@ enum AskpassDialog {
     static func ask(_ request: AskpassRequest) async -> String? {
         await MainActor.run {
             let alert = NSAlert()
-            alert.messageText = request.retry ? "The saved password didn't work" : "\(request.label) is asking"
-            alert.informativeText = request.prompt
+            alert.messageText = request.retry ? "The saved password didn't work" : "\(request.label) is asking".masked
+            alert.informativeText = request.prompt.masked
             let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
             alert.accessoryView = field
             alert.addButton(withTitle: "Send")

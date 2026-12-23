@@ -1,34 +1,37 @@
 import LowtideKit
 import SwiftUI
 
-/// Developer › Snippets: saved commands, run on any host or terminal.
+/// Developer › Snippets: saved commands as cards of code, run on any host
+/// or terminal.
 struct SnippetsPage: View {
     @Environment(\.palette) private var palette
     private var remote = RemoteStore.shared
-    private var runs = SnippetRunStore.shared
     @State private var editing: SnippetDraft?
     @State private var confirm: ConfirmRequest?
     @State private var filter = ""
-    @State private var selection: String?
+    @State private var selection = RowSelection()
+    @State private var columns = 2
+    @FocusState private var focused: Bool
 
-    var snippets: [Snippet] {
-        let all = remote.snapshot.snippets
+    private var all: [Snippet] { remote.snapshot.snippets }
+
+    private var visible: [Snippet] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return all }
         return all.filter { "\($0.name) \($0.content) \($0.tags ?? "")".lowercased().contains(q) }
     }
 
+    private var selected: Snippet? { all.first { selection.ids.contains($0.id) } }
+
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader("Snippets", description: remote.snapshot.snippets.isEmpty ? nil
-                       : LowtideKitFormat.count(remote.snapshot.snippets.count, "snippet")) {
-                EmptyView()
-            } action: {
-                if remote.snapshot.snippets.count > 6 { FilterField(text: $filter, prompt: "Filter snippets") }
-                Button { editing = SnippetDraft() } label: { Label("New snippet", systemImage: "plus") }
-                    .buttonStyle(.primary)
-            }
-            content
+            PageHeader("Snippets", description: all.isEmpty ? nil : LowtideKitFormat.count(all.count, "command"), action: {
+                if all.count > 6 { FilterField(text: $filter, prompt: "Filter", width: 200) }
+                if !all.isEmpty {
+                    Button { editing = SnippetDraft() } label: { Label("New snippet", systemImage: "plus") }.buttonStyle(.primary)
+                }
+            })
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task { await remote.load() }
         .sheet(item: $editing) { draft in SnippetEditor(draft: draft) { editing = nil } }
@@ -37,133 +40,164 @@ struct SnippetsPage: View {
 
     @ViewBuilder private var content: some View {
         if !remote.loaded {
-            ScanningState(title: "Loading snippets")
+            DevList { SkeletonRows(count: 4, rowHeight: 56).card() }
         } else if let error = remote.error {
             ErrorState(message: error) { Task { await remote.load() } }
-        } else if remote.snapshot.snippets.isEmpty {
-            VStack(spacing: Space.lg) {
-                HeroArt("empty", size: 80)
-                EmptyState("No snippets yet", symbol: "doc.text",
-                           message: "Save the shell commands you keep retyping, then run them on any host.") {
-                    Button("Add your first snippet") { editing = SnippetDraft() }.buttonStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+        } else if all.isEmpty {
+            EmptyState("No snippets yet", art: "developer", message: "The commands you keep retyping, one click away on any host.") {
+                Button("New snippet") { editing = SnippetDraft() }.buttonStyle(.primary)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    let list = snippets
-                    if list.isEmpty {
-                        Text("No snippet matches “\(filter)”.").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                            .frame(maxWidth: .infinity).padding(Space.xl)
-                    }
-                    ForEach(Array(list.enumerated()), id: \.element.id) { index, snippet in
-                        if index > 0 { Hairline(inset: 60) }
-                        SnippetRow(snippet: snippet, selected: selection == snippet.id, lastRun: runs.run(snippet.id),
-                                   onSelect: { selection = snippet.id },
-                                   onEdit: { editing = SnippetDraft(snippet) },
-                                   onDelete: { ask(delete: snippet) })
+            let list = visible
+            let order = list.map(\.id)
+            DevList {
+                if list.isEmpty {
+                    Text("Nothing matches “\(filter)”").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                        .frame(maxWidth: .infinity).padding(.top, Space.xxl)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.md, alignment: .top), count: columns), spacing: Space.md) {
+                    ForEach(list) { snippet in
+                        SnippetCard(snippet: snippet, selected: selection.ids.contains(snippet.id),
+                                    onSelect: {
+                                        selection.click(snippet.id, in: order, [])
+                                        focused = true
+                                    },
+                                    onEdit: { editing = SnippetDraft(snippet) },
+                                    onDelete: { ask(delete: snippet) })
                     }
                 }
-                .card()
-                .padding(.horizontal, Space.page + 4)
-                .padding(.bottom, Space.page * 2)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: Int.self) { max(1, Int($0.size.width / 340)) } action: { columns = $0 }
             }
-            .scrollContentBackground(.hidden)
-            .onDeleteCommand { if let snippet = remote.snapshot.snippets.first(where: { $0.id == selection }) { ask(delete: snippet) } }
+            .rowKeys($selection, order: order, step: columns, focus: $focused) { if let selected { ask(delete: selected) } }
+            .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
+                selection.move(press.key == .leftArrow ? -1 : 1, in: order, extending: false)
+                return .handled
+            }
             .onKeyPress(.return) {
-                guard let snippet = remote.snapshot.snippets.first(where: { $0.id == selection }) else { return .ignored }
-                SnippetRun.present(snippet)
+                guard let selected else { return .ignored }
+                SnippetRun.present(selected)
                 return .handled
             }
         }
     }
 
     private func ask(delete snippet: Snippet) {
-        confirm = ConfirmRequest(title: "Delete snippet?", message: "Delete “\(snippet.name)” and its saved targets?",
-                                 confirm: "Delete Snippet") {
+        confirm = ConfirmRequest(title: "Delete “\(snippet.name)”?", message: "", confirm: "Delete") {
             Task { await RemoteStore.shared.delete(snippet) }
         }
     }
 }
 
-private struct SnippetRow: View {
+/// Code on the terminal's own ground.
+struct CodePreview: View {
+    @Environment(\.palette) private var palette
+    let code: String
+    var lines = 3
+
+    var body: some View {
+        Text(code.trimmingCharacters(in: .whitespacesAndNewlines).masked)
+            .font(.mono(.xs))
+            .foregroundStyle(Color(nsColor: TerminalColors.current.foreground))
+            .lineSpacing(3)
+            .lineLimit(lines)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.md)
+            .padding(.vertical, Space.md)
+            .background(Color(nsColor: TerminalColors.current.background), in: .rect(cornerRadius: Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.line.color).allowsHitTesting(false))
+    }
+}
+
+private struct SnippetCard: View {
     @Environment(\.palette) private var palette
     @State private var hovering = false
     let snippet: Snippet
     let selected: Bool
-    let lastRun: SnippetRunStore.Run?
     let onSelect: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
 
-    var summary: String { SnippetRuns.summary(snippet.targets, in: RemoteStore.shared.resolution) }
+    private var lastRun: SnippetRuns.Run? { SnippetRunStore.shared.run(snippet.id) }
+
+    private var tags: String {
+        (snippet.tags ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "  ")
+    }
 
     var body: some View {
-        HStack(spacing: Space.md) {
-            DevGlyphTile("snippets")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(snippet.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                Text(snippet.content.split(separator: "\n").first.map(String.init) ?? "")
-                    .font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.tail)
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.sm) {
+                Text(snippet.name.masked).font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1).layoutPriority(1)
+                Text(tags.masked).font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1)
+                Spacer(minLength: 0)
+                IconMenu("ellipsis", help: "More") { items }.opacity(hovering ? 1 : 0)
             }
-            Spacer(minLength: Space.md)
-            if hovering || selected {
-                HStack(spacing: Space.xs) {
-                    Button { SnippetRun.present(snippet) } label: { Label("Run…", systemImage: "play.fill") }
-                        .buttonStyle(.lowtide(.secondary, size: .small))
-                    IconButton("trash", help: "Delete", action: onDelete)
-                }
-                .transition(.opacity)
-            } else {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(summary).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
-                    if let lastRun { lastRunLine(lastRun) }
-                }
-                .frame(maxWidth: 220, alignment: .trailing)
+            .frame(height: 24)
+            CodePreview(code: snippet.content, lines: 3)
+                .frame(height: 78, alignment: .top)
+                .clipped()
+            HStack(spacing: Space.sm) {
+                status
+                Spacer(minLength: Space.sm)
+                Button { SnippetRun.present(snippet) } label: { Label("Run", systemImage: "play.fill") }
+                    .buttonStyle(.lowtide(.secondary, size: .small))
             }
         }
-        .padding(.horizontal, Space.lg)
-        .frame(minHeight: 52)
-        .background((selected ? palette.selected : hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color)
-        .contentShape(.rect)
+        .padding(Space.lg)
+        .card()
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+                .strokeBorder(selected ? palette.ring.color : hovering ? palette.lineStrong.color : .clear, lineWidth: selected ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+        .contentShape(.rect(cornerRadius: Radius.lg))
         .onHover { hovering = $0 }
         .animation(Motion.fast, value: hovering)
         .onTapGesture(count: 2, perform: onEdit)
-        .onTapGesture(perform: onSelect)
-        .contextMenu {
-            Button("Run…") { SnippetRun.present(snippet) }
-            if lastRun != nil { Button("Show Last Results") { SnippetRun.present(snippet, showResults: true) } }
-            Button("Insert Without Running") { insert() }
-            Button("Edit…", action: onEdit)
-            Button("Copy Command") {
-                Files.copy(snippet.content)
+        .simultaneousGesture(TapGesture().onEnded(onSelect))
+        .contextMenu { items }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(snippet.name.masked)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// How it went last time, else where it usually runs.
+    @ViewBuilder private var status: some View {
+        if let run = lastRun {
+            Button { SnippetRun.present(snippet, showResults: true) } label: {
+                HStack(spacing: 6) {
+                    if run.finished {
+                        StatusDot(tone: run.failed == 0 ? .ok : .bad)
+                        Text(run.failed == 0 ? "Ran on \(LowtideKitFormat.count(run.results.count, "target"))" : "\(run.failed) of \(run.results.count) failed")
+                    } else {
+                        ProgressView().controlSize(.mini)
+                        Text("Running…")
+                    }
+                }
+                .font(.ui(.xs)).foregroundStyle(palette.ink2.color).contentShape(.rect)
             }
-            Divider()
-            Button("Delete…", role: .destructive, action: onDelete)
+            .buttonStyle(.plain)
+            .help("Show the results")
+        } else if !snippet.targets.isEmpty {
+            Text(SnippetRuns.summary(snippet.targets, in: RemoteStore.shared.resolution))
+                .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
         }
     }
 
-    private func lastRunLine(_ run: SnippetRunStore.Run) -> some View {
-        let failed = run.results.count - run.succeeded
-        let text = !run.finished ? "Running…"
-            : failed == 0 ? "Last run: all \(run.results.count) succeeded" : "Last run: \(failed) of \(run.results.count) failed"
-        return Button { SnippetRun.present(snippet, showResults: true) } label: {
-            Text(text).font(.ui(.xxs)).foregroundStyle((failed > 0 && run.finished ? palette.warn : palette.ink4).color)
-        }
-        .buttonStyle(.plain)
-        .help("Show the results")
+    @ViewBuilder private var items: some View {
+        Button("Run…") { SnippetRun.present(snippet) }
+        if lastRun != nil { Button("Show Last Results") { SnippetRun.present(snippet, showResults: true) } }
+        Button("Type into the Terminal") { insert() }
+        Button("Copy Command") { Files.copy(snippet.content) }
+        Divider()
+        Button("Edit…", action: onEdit)
+        Button("Delete…", role: .destructive, action: onDelete)
     }
 
     private func insert() {
         if SessionStore.shared.typeIntoActive(snippet.content, run: false) {
             AppModel.shared.open(.sessions)
-            Toasts.shared.show("Inserted \(snippet.name)")
         } else {
-            Toasts.shared.show("Open a terminal tab first", tone: .warn, action: "New Terminal") { TerminalActions.newTerminal() }
+            Toasts.shared.show("No terminal is open", tone: .warn, action: "New Terminal") { TerminalActions.newTerminal() }
         }
     }
 }
@@ -187,7 +221,6 @@ struct SnippetDraft: Identifiable {
 }
 
 private struct SnippetEditor: View {
-    @Environment(\.palette) private var palette
     @State var draft: SnippetDraft
     @State private var saving = false
     let close: () -> Void
@@ -197,29 +230,22 @@ private struct SnippetEditor: View {
     }
 
     var body: some View {
-        DevSheet(draft.snippet == nil ? "New snippet" : "Edit snippet",
-                 description: "Saved on this Mac. Run it on any host or open terminal.", width: 560) {
-            DevField("Name") {
-                TextField("Tail the nginx access log", text: $draft.name).devField()
+        DevSheet(draft.snippet == nil ? "New snippet" : "Edit snippet", width: 560) {
+            HStack(alignment: .top, spacing: Space.sm) {
+                DevField("Name") { TextField("Tail the access log", text: $draft.name).devField() }
+                DevField("Tags") { TextField("nginx, prod", text: $draft.tags).devField() }.frame(width: 180)
             }
-            DevField("Tags", hint: "Separate tags with commas.") {
-                TextField("nginx, prod", text: $draft.tags).devField()
-            }
-            DevField("Command", hint: "Sent exactly as written. Running it always asks where.") {
+            DevField("Command") {
                 TextEditor(text: $draft.content)
                     .font(.mono(.xs))
-                    .scrollContentBackground(.hidden)
-                    .padding(Space.sm)
-                    .frame(height: 160)
-                    .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(palette.line.color))
+                    .devEditor(height: 140)
             }
-            DevField("Run on", hint: "Picked for you each time you run it. You can change them before it runs.") {
+            DevField("Usually runs on") {
                 SnippetTargetPicker(selected: $draft.targets)
             }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-            Button("Save snippet", action: save).buttonStyle(.primary).keyboardShortcut(.defaultAction)
+            Button("Save", action: save).buttonStyle(.primary).keyboardShortcut(.defaultAction)
                 .disabled(!valid || saving)
         }
     }
@@ -234,7 +260,6 @@ private struct SnippetEditor: View {
         snippet.targets = draft.targets.filter { $0 != .active }
         Task {
             if await RemoteStore.shared.save(snippet) {
-                Toasts.shared.show("Saved \(snippet.name)")
                 close()
             }
             saving = false
