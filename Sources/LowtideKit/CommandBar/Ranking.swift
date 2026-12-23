@@ -30,13 +30,23 @@ public enum Ranking {
         public var titleWords: [String]
         /// Title words then keyword words.
         public var words: [String]
+        /// Which letters the row has at all: most rows are ruled out on
+        /// these bits, before any text is compared.
+        let letters: UInt64
 
         public init(title: String, keywords: [String]) {
             self.title = fold(title)
             self.keywords = fold(keywords.joined(separator: " "))
             titleWords = self.title.split(separator: " ").map(String.init)
             words = titleWords + self.keywords.split(separator: " ").map(String.init)
+            letters = Ranking.letters(self.title) | Ranking.letters(self.keywords)
         }
+    }
+
+    /// One bit per ASCII character in the text. Two characters may share a
+    /// bit, which only lets a row through to the real comparison.
+    static func letters(_ text: String) -> UInt64 {
+        text.utf8.reduce(0) { $1 < 128 ? $0 | 1 << UInt64($1 & 63) : $0 }
     }
 
     static func isSubsequence(_ token: [Character], _ word: String) -> Bool {
@@ -48,7 +58,7 @@ public enum Ranking {
         return false
     }
 
-    /// One swap of neighbouring letters turns `a` into `b`.
+    /// One swap of neighboring letters turns `a` into `b`.
     static func isTransposition(_ a: [Character], _ b: [Character]) -> Bool {
         guard a.count == b.count else { return false }
         var diff: [Int] = []
@@ -59,7 +69,7 @@ public enum Ranking {
         return diff.count == 2 && diff[1] == diff[0] + 1 && a[diff[0]] == b[diff[1]] && a[diff[1]] == b[diff[0]]
     }
 
-    /// Within one substitution, insertion, deletion or neighbour swap.
+    /// Within one substitution, insertion, deletion or neighbor swap.
     static func withinOneEdit(_ a: [Character], _ b: [Character]) -> Bool {
         guard abs(a.count - b.count) <= 1 else { return false }
         if a.count == b.count {
@@ -91,6 +101,24 @@ public enum Ranking {
         return 0
     }
 
+    /// A folded query, taken apart once for a whole list of rows.
+    public struct Query: Sendable {
+        struct Token: Sendable {
+            let text: String
+            let letters: UInt64
+            /// A typo can bring one letter the row doesn't have, never two.
+            let slack: Int
+        }
+
+        let text: String
+        let tokens: [Token]
+
+        public init(_ folded: String) {
+            text = folded
+            tokens = folded.split(separator: " ").map { Token(text: String($0), letters: Ranking.letters(String($0)), slack: $0.count >= 4 ? 1 : 0) }
+        }
+    }
+
     static func tokenScore(_ token: String, _ c: Candidate) -> Int {
         if c.words.contains(token) { return 140 }
         if c.words.contains(where: { $0.hasPrefix(token) }) { return 80 }
@@ -105,11 +133,15 @@ public enum Ranking {
     }
 
     /// How well a folded query matches; nil when some word doesn't match.
-    public static func textMatch(_ query: String, _ c: Candidate) -> TextMatch? {
+    public static func textMatch(_ query: String, _ c: Candidate) -> TextMatch? { textMatch(Query(query), c) }
+
+    public static func textMatch(_ typed: Query, _ c: Candidate) -> TextMatch? {
+        let query = typed.text
         guard !query.isEmpty else { return TextMatch(score: 0, tier: 0) }
+        for token in typed.tokens where (token.letters & ~c.letters).nonzeroBitCount > token.slack { return nil }
         var score = 0
-        for token in query.split(separator: " ") {
-            let s = tokenScore(String(token), c)
+        for token in typed.tokens {
+            let s = tokenScore(token.text, c)
             if s == 0 { return nil }
             score += s
         }

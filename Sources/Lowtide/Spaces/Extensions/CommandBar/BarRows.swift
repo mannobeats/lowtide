@@ -32,9 +32,20 @@ enum BarRows {
 
     // MARK: Lowtide
 
-    static func lowtide(_ model: CommandBarModel, query: String, hosts: [CommandBarHooks.Host]) -> [BarRow] {
+    /// What was typed, as a question for Ask, once it reads like one.
+    static func question(_ query: String, _ model: CommandBarModel) -> [BarRow] {
+        let question = query.trimmingCharacters(in: .whitespaces)
+        guard question.count >= 3, question.contains(" ") || question.hasSuffix("?") else { return [] }
+        var row = BarRow(id: "lowtide.ask.query", source: .lowtide, title: "Ask “\(question)”", keywords: [question],
+                         icon: .glyph("ask")) { _ in model.enterAsk(question) }
+        row.keepsOpen = true
+        row.kind = "Ask"
+        return [row]
+    }
+
+    static func lowtide(_ model: CommandBarModel, hosts: [CommandBarHooks.Host]) -> [BarRow] {
         var rows: [BarRow] = []
-        var ask = BarRow(id: "lowtide.ask", source: .lowtide, title: "Ask about this Mac", subtitle: "Answered on this Mac by Apple Intelligence",
+        var ask = BarRow(id: "lowtide.ask", source: .lowtide, title: "Ask about this Mac",
                          keywords: ["question ai assistant apple intelligence ask the floor", "lowtide"], icon: .glyph("ask")) { _ in
             model.enterAsk(nil)
         }
@@ -43,17 +54,6 @@ enum BarRows {
         ask.keepsOpen = true
         ask.shortcut = "⌘J"
         rows.append(ask)
-
-        let question = query.trimmingCharacters(in: .whitespaces)
-        if question.count >= 3, question.contains(" ") || question.hasSuffix("?") {
-            var asking = BarRow(id: "lowtide.ask.query", source: .lowtide, title: "Ask “\(question)”",
-                                subtitle: "Answered on this Mac by Apple Intelligence", keywords: [question], icon: .glyph("ask")) { _ in
-                model.enterAsk(question)
-            }
-            asking.keepsOpen = true
-            asking.kind = "Ask"
-            rows.append(asking)
-        }
 
         // The bar's own Ask row and the bar itself aren't actions inside it.
         for action in ActionRegistry.all where action.id != "ask" && action.id != "commandbar.open" {
@@ -139,7 +139,7 @@ enum BarRows {
         return rows
     }
 
-    /// The inline result for the typed text: sum, conversion, colour or date.
+    /// The inline result for the typed text: sum, conversion, color or date.
     static func answer(_ answer: BarAnswer) -> BarRow {
         let icon: BarIcon = answer.swatch.map(BarIcon.swatch) ?? .symbol(answer.kind == .date ? "calendar" : "equal")
         var row = BarRow(id: "answer.\(answer.kind.rawValue)", source: .calculator, title: answer.title, subtitle: answer.subtitle,
@@ -174,7 +174,7 @@ enum BarRows {
         return apps.map { app in
             let open = live[app.bundleID] ?? live[app.path]
             var row = BarRow(id: "app.\(app.path)", stableKey: app.bundleID == app.path ? "app.\(app.path)" : "app.bundle.\(app.bundleID)",
-                             source: .apps, title: app.name, subtitle: "Application",
+                             source: .apps, title: app.name,
                              keywords: app.fileName == app.name ? [] : [app.fileName], icon: .file(app.path),
                              run: hideFirst(model) { _ in try await Opener.open(app.path) })
             row.active = open != nil
@@ -203,7 +203,7 @@ enum BarRows {
     static func quit(_ running: [RunningApp], _ model: CommandBarModel) -> [BarRow] {
         running.map { app in
             let key = "quit.\(app.bundleID ?? "\(app.pid)")"
-            var row = BarRow(id: key, source: .quit, title: "Quit \(app.name)", subtitle: "Quit", keywords: ["quit", "close"],
+            var row = BarRow(id: key, source: .quit, title: "Quit \(app.name)", keywords: ["quit", "close"],
                              icon: app.path.map(BarIcon.file) ?? .symbol("macwindow"),
                              run: hideFirst(model) { _ in try await RunningApps.quit(app.pid, force: false) })
             row.confirm = "Quit \(app.name)?"
@@ -216,7 +216,7 @@ enum BarRows {
 
     static func panes(_ panes: [SettingsPane], _ model: CommandBarModel) -> [BarRow] {
         panes.map { pane in
-            var row = BarRow(id: "macsettings.\(pane.id)", source: .macSettings, title: pane.name, subtitle: "System Settings",
+            var row = BarRow(id: "macsettings.\(pane.id)", source: .macSettings, title: pane.name,
                              keywords: pane.keywords + ["settings", "system settings"], icon: .symbol("gearshape"),
                              run: hideFirst(model) { _ in try await Opener.open("x-apple.systempreferences:\(pane.id)") })
             row.counts = true
@@ -231,7 +231,7 @@ enum BarRows {
 
     static func folders(_ folders: [StandardFolders.Folder], _ model: CommandBarModel) -> [BarRow] {
         folders.map { folder in
-            var row = BarRow(id: "folder.\(folder.path)", source: .folders, title: folder.name, subtitle: "Folder", keywords: ["folder"],
+            var row = BarRow(id: "folder.\(folder.path)", source: .folders, title: folder.name, keywords: ["folder"],
                              icon: .file(folder.path), run: hideFirst(model) { _ in try await Opener.open(folder.path) })
             row.actions = [reveal(folder.path)]
             row.counts = true
@@ -304,7 +304,7 @@ enum BarRows {
     static func emoji(_ list: [Emoji], tone: SkinTone, _ model: CommandBarModel) -> [BarRow] {
         list.map { e in
             let char = e.toned(tone)
-            var row = BarRow(id: "emoji.\(e.char)", source: .emoji, title: e.name, subtitle: "Copies it", keywords: e.keywords + ["emoji"],
+            var row = BarRow(id: "emoji.\(e.char)", source: .emoji, title: e.name, keywords: e.keywords + ["emoji"],
                              icon: .emoji(char), run: hideFirst(model) { _ in Opener.copy(char) })
             row.copy = char
             row.counts = true
@@ -480,7 +480,7 @@ enum BarRows {
     }
 
     static func pick(_ model: CommandBarModel, title: String = "Pick a color") -> BarRow {
-        var row = BarRow(id: "tools.pickColor", source: .colors, title: title, subtitle: "Click any pixel; its HEX is copied",
+        var row = BarRow(id: "tools.pickColor", source: .colors, title: title, subtitle: "Copies its HEX",
                          keywords: ["color colour picker eyedropper pipette sample hex screen"], icon: .symbol("eyedropper")) { _ in
             model.hide()
             // The picker copies the HEX as it's picked.
@@ -491,7 +491,7 @@ enum BarRows {
         return row
     }
 
-    /// The Colors view: the latest colour in every format, then the rest.
+    /// The Colors view: the latest color in every format, then the rest.
     static func colors(_ colors: [String], _ model: CommandBarModel) -> [BarRow] {
         guard let latest = colors.first, let swatch = Answers.parseColor(latest) else { return [pick(model)] }
         let formats = ColorFormats.all(latest).map { label, text in

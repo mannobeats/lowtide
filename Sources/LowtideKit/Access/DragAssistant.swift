@@ -18,7 +18,7 @@ public final class DragAssistant {
     nonisolated static let settingsID = "com.apple.systempreferences"
     nonisolated static let size = NSSize(width: 340, height: 100)
     nonisolated static let gap: CGFloat = 12
-    /// The centre of the icon in the panel's tile, where the ghost lifts off.
+    /// The center of the icon in the panel's tile, where the ghost lifts off.
     nonisolated static let iconCentre = NSPoint(x: 40, y: 38)
     /// One glide of the ghost, pause included.
     nonisolated static let loop: CFTimeInterval = 2.6
@@ -168,7 +168,7 @@ public final class DragAssistant {
     }
 
     /// Beside `settings` on whichever side fits `screen`, vertically
-    /// centred; over its bottom-right corner when neither side fits.
+    /// centered; over its bottom-right corner when neither side fits.
     nonisolated static func dock(_ settings: NSRect, size: NSSize, screen: NSRect) -> NSPoint {
         let right = settings.maxX + gap
         let left = settings.minX - gap - size.width

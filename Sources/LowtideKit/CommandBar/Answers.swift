@@ -1,7 +1,7 @@
 import Foundation
 
 /// The inline result for what was typed in the command bar: a strict
-/// calculator, unit and colour conversions, colour previews, relative dates,
+/// calculator, unit and color conversions, color previews, relative dates,
 /// "days until" and the time in another city. Everything runs locally.
 public struct BarAnswer: Equatable, Sendable {
     public enum Kind: String, Sendable { case math, units, color, colorPreview, date }
@@ -16,7 +16,7 @@ public struct BarAnswer: Equatable, Sendable {
     /// Calculator only: what Tab puts back in the field (ungrouped,
     /// shortest round trip, parenthesised when negative).
     public var reuse: String?
-    /// Colour kinds only: the colour, for a swatch.
+    /// Color kinds only: the color, for a swatch.
     public var swatch: RGBA?
 
     init(_ kind: Kind, title: String, subtitle: String, reuse: String? = nil, swatch: RGBA? = nil) {
@@ -29,7 +29,7 @@ public struct BarAnswer: Equatable, Sendable {
     }
 }
 
-/// A colour with 0–255 channels (unrounded) and 0–1 alpha.
+/// A color with 0–255 channels (unrounded) and 0–1 alpha.
 public struct RGBA: Equatable, Sendable {
     public var r: Double, g: Double, b: Double, a: Double
 
@@ -68,7 +68,7 @@ public enum Answers {
     /// Words that join a value and its target: "100 km to mi", "#f00 em rgb".
     static let toWords: Set<String> = ["to", "in", "into", "as", "em", "para", "pra", "en", "a", "nach", "zu", "su", "->", ">", "→"]
 
-    /// math → units → colour conversion → colour preview → date, first hit wins.
+    /// math → units → color conversion → color preview → date, first hit wins.
     public static func answer(_ query: String, clock: AnswerClock = .now) -> BarAnswer? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return nil }
@@ -615,7 +615,7 @@ public enum Answers {
         return nil
     }
 
-    // MARK: Colours
+    // MARK: Colors
 
     static func plainNumber(_ p: some StringProtocol) -> Double? {
         Double(p.trimmingCharacters(in: .whitespaces)).flatMap { $0.isFinite ? $0 : nil }
@@ -692,7 +692,7 @@ public enum Answers {
         return c.r.isFinite && c.g.isFinite && c.b.isFinite ? c : nil
     }
 
-    /// A colour typed as hex, rgb(), hsl() or SwiftUI `Color(...)`.
+    /// A color typed as hex, rgb(), hsl() or SwiftUI `Color(...)`.
     public static func parseColor(_ text: String) -> RGBA? {
         let s = text.trimmingCharacters(in: .whitespaces).lowercased()
         if s.hasPrefix("#") { return parseHex(String(s.dropFirst())) }
@@ -746,7 +746,7 @@ public enum Answers {
     static func alphaText(_ a: Double) -> String { formatFixed(a, 3) }
 
     /// `c` written in `target`; the "a" forms always include alpha, the
-    /// others only when the colour is translucent.
+    /// others only when the color is translucent.
     static func formatColor(_ c: RGBA, _ target: String) -> String? {
         let translucent = c.a < 1
         switch target {
@@ -777,17 +777,17 @@ public enum Answers {
         return (String(s[..<i]), String(s[s.index(after: i)...]))
     }
 
-    /// "<colour> <to-word> <target>", e.g. "#f00 to rgb".
+    /// "<color> <to-word> <target>", e.g. "#f00 to rgb".
     static func colorConversion(_ q: String) -> BarAnswer? {
         guard let (rest, target) = splitLast(q) else { return nil }
         var trimmed = rest
         while trimmed.last?.isWhitespace == true { trimmed.removeLast() }
-        guard let (colour, word) = splitLast(trimmed), toWords.contains(fold(word)),
-              let c = parseColor(colour), let title = formatColor(c, target.lowercased()) else { return nil }
+        guard let (color, word) = splitLast(trimmed), toWords.contains(fold(word)),
+              let c = parseColor(color), let title = formatColor(c, target.lowercased()) else { return nil }
         return BarAnswer(.color, title: title, subtitle: returnCopies, swatch: c)
     }
 
-    /// Input that is only a colour value gets a swatch row.
+    /// Input that is only a color value gets a swatch row.
     static func colorPreview(_ q: String) -> BarAnswer? {
         guard q.utf8.count <= 96, let c = parseColor(q) else { return nil }
         return BarAnswer(.colorPreview, title: q, subtitle: returnCopies, swatch: c)

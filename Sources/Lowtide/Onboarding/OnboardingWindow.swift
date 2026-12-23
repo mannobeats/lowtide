@@ -2,9 +2,8 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// First launch: this Mac in one sentence, what it's used for, which spaces
-/// and extensions to switch on, the look, the command bar's shortcut, what
-/// macOS must allow, and ready. Drawn over the main window, edge to edge
+/// First launch: this Mac in one sentence, what to switch on, the look and
+/// the command bar's shortcut, what macOS must allow, and ready. Drawn over the main window, edge to edge
 /// (its rail previews the rail being chosen), never as a second window.
 /// Shown once; Run setup again (⌘K, the Extensions actions) shows it later.
 enum OnboardingWindow {
@@ -54,18 +53,15 @@ struct OnboardingLayer: View {
     }
 }
 
-/// Setup's steps, in order. Some are skipped: the command bar's when it's
-/// off, Allow when nothing chosen needs anything.
+/// Setup's steps, in order. Allow is skipped when nothing chosen needs anything.
 enum SetupStep: String, CaseIterable {
-    case mac, uses, features, look, bar, allow, ready
+    case mac, features, look, allow, ready
 
     var label: String {
         switch self {
         case .mac: "Your Mac"
-        case .uses: "Uses"
         case .features: "Features"
         case .look: "Look"
-        case .bar: "Command bar"
         case .allow: "Allow"
         case .ready: "Ready"
         }
@@ -76,18 +72,17 @@ enum SetupStep: String, CaseIterable {
 struct Profile: Identifiable {
     let id: String
     let label: String
-    let line: String
     let glyph: String
     let features: [String]
 
     static let all = [
-        Profile(id: "everyday", label: "Everyday", line: "Browsing, mail, photos and documents", glyph: "home",
+        Profile(id: "everyday", label: "Everyday", glyph: "home",
                 features: ["space.apps", "space.cleanup", "space.system", "extension.commandbar"]),
-        Profile(id: "creative", label: "Creative work", line: "Big files, heavy apps, long exports", glyph: "appearance",
+        Profile(id: "creative", label: "Creative work", glyph: "appearance",
                 features: ["space.apps", "space.cleanup", "space.system", "extension.widgets", "extension.commandbar"]),
-        Profile(id: "code", label: "Writing code", line: "Terminals, toolchains and servers", glyph: "developer",
+        Profile(id: "code", label: "Writing code", glyph: "developer",
                 features: ["space.developer", "space.system", "space.network", "space.apps", "extension.commandbar"]),
-        Profile(id: "privacy", label: "Privacy first", line: "Who connects, and who can see what", glyph: "protection",
+        Profile(id: "privacy", label: "Privacy first", glyph: "protection",
                 features: ["space.protection", "space.network"]),
     ]
 }
@@ -98,7 +93,6 @@ struct Profile: Identifiable {
 final class SetupProgress {
     var at: SetupStep { didSet { save(at.rawValue, "onboarding.step") } }
     var picked: [String] { didSet { save(picked, "onboarding.picked") } }
-    /// Nothing is chosen until the person says what the Mac is for.
     var chosen: [String: Bool]? { didSet { save(chosen, "onboarding.chosen") } }
 
     /// `--onboarding <step>` (snapshots) opens on a step and saves nothing.
@@ -126,7 +120,12 @@ final class SetupProgress {
         chosen = UserDefaults.standard.dictionary(forKey: "onboarding.chosen") as? [String: Bool]
     }
 
-    static var defaults: [String: Bool] { Dictionary(uniqueKeysWithValues: Feature.all.map { ($0.id, $0.defaultOn) }) }
+    /// The first time, what suits most Macs. Run again, what's on now: going
+    /// through setup, or skipping it, never switches off what someone uses.
+    static var defaults: [String: Bool] {
+        let again = preview == nil && UserDefaults.standard.bool(forKey: OnboardingWindow.doneKey)
+        return Dictionary(uniqueKeysWithValues: Feature.all.map { ($0.id, again ? $0.isOn : $0.defaultOn) })
+    }
 
     var effective: [String: Bool] { chosen ?? Self.defaults }
     var on: [Feature] { Feature.all.filter { effective[$0.id] == true } }
@@ -152,18 +151,21 @@ final class SetupProgress {
 struct OnboardingView: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var progress = SetupProgress()
+    @State private var progress: SetupProgress
     @State private var reading = MacReading()
-    @State private var resumed = false
     @State private var forward = true
     @State private var allowed = AccessWatch()
     let done: () -> Void
+
+    init(progress: SetupProgress = SetupProgress(), done: @escaping () -> Void) {
+        _progress = State(initialValue: progress)
+        self.done = done
+    }
 
     private var steps: [SetupStep] {
         let needed = Feature.needed(progress.on)
         return SetupStep.allCases.filter { step in
             switch step {
-            case .bar: progress.effective["extension.commandbar"] == true
             case .allow: !needed.isEmpty
             default: true
             }
@@ -195,23 +197,28 @@ struct OnboardingView: View {
         .background(VisualEffectBackground().ignoresSafeArea())
         .background(StepKeys(next: next, back: back))
         .onAppear {
-            resumed = progress.at != .mac && SetupProgress.preview == nil
             if !steps.contains(progress.at) { progress.at = .mac }
             reading.start()
         }
     }
 
     private var header: some View {
-        HStack(spacing: Space.xl) {
+        HStack(spacing: 6) {
             ForEach(Array(steps.enumerated()), id: \.element) { i, step in
-                Button(step.label) { go(i) }
-                    .buttonStyle(.plain)
-                    .font(.ui(.xs))
-                    .foregroundStyle((i == index ? palette.ink : i < index ? palette.ink3 : palette.ink4).color)
-                    .disabled(i > index)
-                    .accessibilityAddTraits(i == index ? .isSelected : [])
+                Button { go(i) } label: {
+                    Capsule().fill((i == index ? palette.brand : i < index ? palette.ink4 : palette.selected).color)
+                        .frame(width: i == index ? 24 : 8, height: 6)
+                        .padding(.vertical, Space.sm)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(i > index)
+                .help(step.label)
+                .accessibilityLabel(step.label)
+                .accessibilityAddTraits(i == index ? .isSelected : [])
             }
         }
+        .animation(Motion.spring(reduceMotion), value: index)
         .frame(height: 48)
         .frame(maxWidth: .infinity)
     }
@@ -219,16 +226,10 @@ struct OnboardingView: View {
     @ViewBuilder private var stepBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if resumed {
-                    Text("Welcome back. Setup picks up where you left off.").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                        .padding(.bottom, Space.xl)
-                }
                 switch progress.at {
                 case .mac: WelcomeStep(reading: reading)
-                case .uses: UsesStep(progress: progress)
                 case .features: FeaturesStep(progress: progress, reading: reading)
-                case .look: LookStep()
-                case .bar: BarStep()
+                case .look: LookStep(bar: progress.effective["extension.commandbar"] == true)
                 case .allow: AllowStep(needed: Feature.needed(progress.on), watch: allowed)
                 case .ready: ReadyStep(on: progress.on)
                 }
@@ -236,7 +237,7 @@ struct OnboardingView: View {
             .padding(.horizontal, 64)
             .padding(.top, Space.page)
             .padding(.bottom, Space.xxl)
-            .frame(maxWidth: .infinity, minHeight: 520, alignment: progress.at == .mac ? .leading : .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 520, alignment: progress.at == .mac || progress.at == .ready ? .leading : .topLeading)
         }
         .scrollIndicators(.automatic)
     }
@@ -252,7 +253,7 @@ struct OnboardingView: View {
         }
         return HStack(spacing: Space.sm) {
             if progress.at != .ready {
-                Button("Skip Setup") { finish(SetupProgress.defaults) }.buttonStyle(.quiet)
+                Button("Skip") { finish(SetupProgress.defaults) }.buttonStyle(.quiet)
             }
             Spacer()
             if index > 0 { Button("Back", action: back).buttonStyle(.quiet) }
@@ -271,12 +272,7 @@ struct OnboardingView: View {
 
     private func go(_ to: Int) {
         guard steps.indices.contains(to) else { return }
-        if progress.at == .uses, to > index, progress.chosen == nil {
-            // Nothing picked: start from the defaults, then switch off below.
-            progress.chosen = SetupProgress.defaults
-        }
         forward = to > index
-        resumed = false
         withAnimation(Motion.slow) { progress.at = steps[to] }
     }
 

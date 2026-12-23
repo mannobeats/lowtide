@@ -209,7 +209,7 @@ final class CommandBarPanel {
         panel.invalidateShadow()
     }
 
-    /// The theme's panel colour over the backdrop: 0 is frosted, 100 clear.
+    /// The theme's panel color over the backdrop: 0 is frosted, 100 clear.
     static var tint: Double {
         let level = Double(min(max(BarSettings.shared.prefs.glass, 0), 100)) / 100
         return 0.92 - level * 0.62
@@ -324,8 +324,7 @@ private struct PanelRoot: View {
             .background(palette.panel.opacity(CommandBarPanel.tint).color)
             .clipShape(shape)
             // A hairline edge, lighter at the top, as macOS draws its own panels.
-            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(palette.dark ? 0.16 : 0.5), .white.opacity(palette.dark ? 0.05 : 0.2)],
-                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .overlay(shape.strokeBorder(palette.edge, lineWidth: 1))
             .onChange(of: panel.model.collapsed) { _, compact in panel.compactChanged(compact) }
             .environment(\.palette, palette)
             .environment(\.privacy, AppModel.shared.privacy)

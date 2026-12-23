@@ -62,7 +62,7 @@ enum DictationLifecycle {
             SelfTest.Step("the dictation helper ships with the bundles it reads") {
                 guard let helper = VoicePaths.helper else { return true }
                 let folder = helper.deletingLastPathComponent()
-                let bundles = ["mlx-swift_Cmlx.bundle", "swift-transformers_Hub.bundle", "FluidAudio_FluidAudio.bundle"]
+                let bundles = ["mlx-swift_Cmlx.bundle", "swift-transformers_Hub.bundle"]
                 guard bundles.allSatisfy({ FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }) else { return false }
                 return try await Shell.run(helper.path, ["--self-test"], timeout: .seconds(20)).stdout.contains("ok")
             },
@@ -79,6 +79,14 @@ enum DictationLifecycle {
                 ["no-model", "model-loading", "mic", "permission", "secure-input", "no-focus", "helper"].allSatisfy {
                     HUDLabel.of(VoiceState(phase: .error, kind: $0))?.text != "Something went wrong"
                 }
+            },
+            SelfTest.Step("the overlay has room for any message") {
+                let long = "Der ausgewählte Mikrofoneingang „Studio Display-Mikrofon (Arbeitszimmer)“ reagiert gerade nicht. "
+                let room = HUDPlate.labelRoom(screen: 1512)
+                let sizes = ["No microphone", long, long + long].map { text in
+                    HUDText.size(HUDLabel(glyph: .alert, quiet: false, text: text, action: .allowAccessibility), room: room)
+                }
+                return sizes.allSatisfy { $0.width <= room } && sizes[0].height < sizes[1].height && sizes[1].height < sizes[2].height
             },
         ]
     }

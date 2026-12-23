@@ -32,12 +32,11 @@ struct HUDPalette {
         ok: .srgb(36 / 255, 160 / 255, 82 / 255), bad: .srgb(222 / 255, 76 / 255, 58 / 255))
 }
 
-/// The dictation overlay. A 32 pt graphite capsule holding a filament your
-/// voice plucks; the words heard so far float above it in a second capsule.
-/// Listening, it breathes; transcribing, it narrows and a bead of light runs
-/// the thread; done, the thread draws into a check and says where the text
-/// went; empty, it lies flat; failing, it turns into a coral bead with what
-/// to do, and only then takes a click.
+/// The dictation overlay. A graphite capsule holding a filament your voice
+/// plucks; the words heard so far float above it. Listening, it breathes;
+/// transcribing, it narrows and a bead of light runs the thread; done, the
+/// thread draws into a check and says where the text went; failing, it turns
+/// into a coral bead with what to do, and only then takes a click.
 struct HUDView: View {
     let model: HUDModel
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -47,23 +46,29 @@ struct HUDView: View {
     init(model: HUDModel) { self.model = model }
 
     var body: some View {
-        let palette = themes.systemDark ? HUDPalette.dark : .light
         TimelineView(.animation(paused: !model.animating)) { context in
-            let frame = model.frame(at: context.date, words: dictation.preview, level: dictation.level.value,
-                                    reduced: reduced)
-            stack(frame, palette)
+            HUDStack(frame: model.frame(at: context.date, level: dictation.level.value, reduced: reduced),
+                     palette: themes.systemDark ? .dark : .light) { dictation.run($0) }
         }
-        .frame(width: VoiceOverlay.size.width, height: VoiceOverlay.size.height, alignment: .bottom)
         .environment(\.colorScheme, themes.systemDark ? .dark : .light)
     }
+}
 
-    private func stack(_ f: HUDFrame, _ p: HUDPalette) -> some View {
-        let m = f.motion
-        return VStack(spacing: Space.sm) {
-            words(f, p)
-            plate(f, p)
+/// One frame of the overlay, standing at the bottom of the space it's given.
+struct HUDStack: View {
+    let frame: HUDFrame
+    let palette: HUDPalette
+    /// False for a demo's made-up sentence.
+    var personal = true
+    let run: (VoiceAction) -> Void
+
+    var body: some View {
+        let m = frame.motion
+        VStack(spacing: HUDPlate.gap) {
+            words
+            plate
         }
-        .padding(.bottom, Space.xl)
+        .padding(.bottom, HUDPlate.foot)
         .opacity(clamp(m.opacity.x))
         .scaleEffect(m.scale.x, anchor: .bottom)
         .blur(radius: m.blur.x > 0.05 ? m.blur.x : 0)
@@ -72,104 +77,133 @@ struct HUDView: View {
 
     // MARK: The words
 
-    private func words(_ f: HUDFrame, _ p: HUDPalette) -> some View {
-        let m = f.motion
+    private var words: some View {
+        let m = frame.motion
         let shown = clamp(m.previewOpacity.x)
+        let size = CGSize(width: max(m.previewWidth.x, 1), height: max(m.previewHeight.x, 1))
         return ZStack(alignment: .bottomLeading) {
-            Glass(palette: p, radius: 14, danger: false)
-            Text(dictation.preview)
-                .font(.ui(.sm))
-                .foregroundStyle(p.ink.color)
-                .lineSpacing(2)
-                .frame(width: HUDText.wordsWidth, alignment: .bottomLeading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: HUDText.wordsWidth, height: 2 * HUDText.lineHeight, alignment: .bottomLeading)
-                .clipped()
-                // Once they overflow, older lines dissolve off the top.
-                .mask {
-                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: f.wordsFull ? 0.42 : 0)],
-                                   startPoint: .top, endPoint: .bottom)
+            Glass(palette: palette, radius: HUDText.wordsRadius, danger: false)
+            Group {
+                if frame.words.isEmpty, let note = frame.note {
+                    Text(note)
+                        .foregroundStyle(palette.ink2.color)
+                        .frame(height: HUDWords.lineHeight)
+                } else {
+                    lines
                 }
-                .opacity(clamp(m.previewDim.x))
-                .padding(.leading, 14)
-                .padding(.bottom, 9)
-                .frame(width: max(m.previewWidth.x, 1), height: max(m.previewHeight.x, 1), alignment: .bottomLeading)
-                .clipped()
+            }
+            .font(.ui(.sm))
+            .fixedSize()
+            .opacity(clamp(m.previewDim.x))
+            .padding(.leading, HUDText.wordsInset.width)
+            .padding(.bottom, HUDText.wordsInset.height)
         }
-        .frame(width: max(m.previewWidth.x, 1), height: max(m.previewHeight.x, 1))
-        .clipShape(.rect(cornerRadius: 14))
+        .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+        .clipShape(.rect(cornerRadius: HUDText.wordsRadius, style: .continuous))
+        .background { GlassShadow(palette: palette, radius: HUDText.wordsRadius) }
         .opacity(shown)
-        .scaleEffect(0.97 + 0.03 * shown)
+        .scaleEffect(0.97 + 0.03 * shown, anchor: .bottom)
         .offset(y: m.previewY.x)
+        .accessibilityElement(children: .combine)
         .accessibilityHidden(shown < 0.5)
+    }
+
+    /// The last lines, the newest words fading in. One more than fits stays
+    /// while it slides off the top.
+    private var lines: some View {
+        let words = frame.words
+        let ink = palette.ink
+        let last = words.lines.suffix(HUDWords.rows + 1)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(last) { line in
+                Text("\(Text(line.settled))\(Text(line.fresh).foregroundStyle(ink.opacity(clamp(words.fresh.x)).color))")
+                    .frame(height: HUDWords.lineHeight)
+                    .opacity(words.lines.count - line.id > HUDWords.rows ? clamp(words.scroll.x / HUDWords.lineHeight) : 1)
+            }
+        }
+        .foregroundStyle(ink.color)
+        .offset(y: words.scroll.x)
+        .modifier(PersonalRow(on: personal))
     }
 
     // MARK: The plate
 
-    private func plate(_ f: HUDFrame, _ p: HUDPalette) -> some View {
-        let m = f.motion
-        let width = max(HUDPlate.height, m.width.x)
-        let shown = model.shown
-        let clickable = shown.phase == .error && shown.action != nil
+    private var plate: some View {
+        let m = frame.motion
+        let size = CGSize(width: max(HUDPlate.height, m.width.x), height: max(HUDPlate.height, m.height.x))
+        let radius = HUDPlate.height / 2
+        let action = frame.action
         return ZStack(alignment: .leading) {
-            Glass(palette: p, radius: HUDPlate.height / 2, danger: clickable)
+            Glass(palette: palette, radius: radius, danger: action != nil)
             Canvas { context, _ in
-                FilamentPainter(frame: f, palette: p, width: width).paint(&context)
+                FilamentPainter(frame: frame, palette: palette, size: size).paint(&context)
             }
-            .frame(width: width, height: HUDPlate.height)
-            if let label = f.label {
-                HStack(spacing: Space.sm) {
-                    Text(label.text)
-                        .font(.ui(.xs, .medium))
-                        .foregroundStyle((label.quiet ? p.ink2 : p.ink).color)
-                    if let action = label.action {
-                        Text(action.title)
-                            .font(.ui(.xs, .medium))
-                            .foregroundStyle(p.bad.color)
-                            .padding(.horizontal, Space.sm)
-                            .frame(height: 20)
-                            .background(p.bad.opacity(0.14).color, in: .capsule)
-                            .overlay(Capsule().strokeBorder(p.bad.opacity(0.3).color, lineWidth: 0.5))
-                    }
-                }
-                .fixedSize()
-                .opacity(clamp(m.label.x))
-                .offset(x: HUDPlate.labelX + m.labelX.x)
+            if let label = frame.label {
+                HUDLabelView(label: label, palette: palette)
+                    .frame(width: frame.labelSize.width, height: frame.labelSize.height)
+                    .opacity(clamp(m.label.x))
+                    .offset(x: HUDPlate.labelX + m.labelX.x)
             }
-            if shown.queued > 0 && shown.phase.isLive {
-                Text("+\(shown.queued)")
+            if frame.queued > 0 {
+                Text("+\(frame.queued)")
                     .font(.ui(.xxs))
                     .monospacedDigit()
-                    .foregroundStyle(p.ink3.color)
+                    .foregroundStyle(palette.ink3.color)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, Space.md)
             }
         }
-        .frame(width: width, height: HUDPlate.height, alignment: .leading)
-        .clipShape(.capsule)
-        .contentShape(.capsule)
-        .onTapGesture {
-            if clickable, let action = shown.action { Dictation.shared.run(action) }
-        }
+        .frame(width: size.width, height: size.height, alignment: .leading)
+        .clipShape(.rect(cornerRadius: radius, style: .continuous))
+        .background { GlassShadow(palette: palette, radius: radius) }
+        .contentShape(.rect(cornerRadius: radius))
+        .onTapGesture { action.map(run) }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(f.label?.text ?? phaseName(shown.phase))
-        .accessibilityAddTraits(clickable ? .isButton : [])
+        .accessibilityLabel(frame.label?.text ?? frame.phase.spoken)
+        .accessibilityAddTraits(action == nil ? [] : .isButton)
     }
 
-    private func phaseName(_ phase: VoicePhase) -> String {
-        switch phase {
+    private func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
+}
+
+/// What a take ends on: its words, wrapping when they're long, and the
+/// action an error offers. Measured and drawn as the same view, so the plate
+/// always has room for it.
+struct HUDLabelView: View {
+    let label: HUDLabel
+    let palette: HUDPalette
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            Text(label.text)
+                .foregroundStyle((label.quiet ? palette.ink2 : palette.ink).color)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action = label.action {
+                Text(action.title)
+                    .foregroundStyle(palette.bad.color)
+                    .fixedSize()
+                    .padding(.horizontal, Space.sm)
+                    .frame(height: 20)
+                    .background(palette.bad.opacity(0.14).color, in: .capsule)
+                    .overlay(Capsule().strokeBorder(palette.bad.opacity(0.3).color, lineWidth: 0.5))
+            }
+        }
+        .font(.ui(.xs, .medium))
+    }
+}
+
+private extension VoicePhase {
+    var spoken: String {
+        switch self {
         case .listening: "Opening the microphone"
         case .recording: "Listening"
         case .transcribing: "Transcribing"
         default: "Dictation"
         }
     }
-
-    private func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
 }
 
-/// The capsule's glass: graphite with light on its top edge, a hairline
-/// rim, and a shadow in three layers (contact, near, far).
+/// The capsule's glass: graphite with light on its top edge and a hairline rim.
 private struct Glass: View {
     let palette: HUDPalette
     let radius: CGFloat
@@ -191,10 +225,27 @@ private struct Glass: View {
                     .stroke(LinearGradient(colors: [.white.opacity(0.16), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.2)),
                             lineWidth: 0.5)
             }
-            .background { shape.stroke(p.edge.color, lineWidth: 1) }
-            .shadow(color: .black.opacity(p.shadow * 0.6), radius: 1, y: 1)
-            .shadow(color: .black.opacity(p.shadow), radius: 6, y: 6)
-            .shadow(color: .black.opacity(p.shadow * 0.8), radius: 14, y: 16)
+    }
+}
+
+/// Behind the clipped glass: its dark edge and a shadow in three layers
+/// (contact, near, far), and nothing under the glass itself.
+private struct GlassShadow: View {
+    let palette: HUDPalette
+    let radius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let p = palette
+        ZStack {
+            shape.fill(.black)
+                .shadow(color: .black.opacity(p.shadow * 0.6), radius: 1, y: 1)
+                .shadow(color: .black.opacity(p.shadow), radius: 6, y: 6)
+                .shadow(color: .black.opacity(p.shadow * 0.8), radius: 14, y: 16)
+            shape.fill(.black).blendMode(.destinationOut)
+        }
+        .compositingGroup()
+        .overlay { shape.stroke(p.edge.color, lineWidth: 1) }
     }
 }
 
@@ -202,16 +253,18 @@ private struct Glass: View {
 private struct FilamentPainter {
     let frame: HUDFrame
     let palette: HUDPalette
-    let width: Double
+    let size: CGSize
     static let inset = 15.0
 
     func paint(_ context: inout GraphicsContext) {
         let m = frame.motion
-        let cy = HUDPlate.height / 2
+        let width = size.width
+        // The mark sits beside the first line; the thread is alone.
+        let cy = size.height / 2
         let full = max(0, width - Self.inset * 2 - frame.right)
         let half = full / 2 * max(0, m.span.x)
-        let centre = (width - frame.right) / 2
-        let cx = centre + (HUDPlate.glyphX - centre) * m.anchor.x
+        let center = (width - frame.right) / 2
+        let cx = center + (HUDPlate.glyphX - center) * m.anchor.x
         if m.wire.x > 0.01 && half > 0.5 { thread(&context, cx: cx, cy: cy, half: half) }
         if let label = frame.label, m.draw.x > 0.01 { glyph(&context, label.glyph, x: cx, cy: cy) }
     }
@@ -221,7 +274,7 @@ private struct FilamentPainter {
         let f = frame.filament
         let p = palette
         let wire = min(max(m.wire.x, 0), 1), work = min(max(m.work.x, 0), 1)
-        let reach = HUDPlate.height / 2 - 5
+        let reach = size.height / 2 - 5
         // A short thread can't hold a big swing: the amplitude follows length.
         let room = reach * min(1, half / 30)
         let x0 = cx - half
@@ -247,9 +300,19 @@ private struct FilamentPainter {
             return path
         }
         let round = StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
-        // The thread's other plane of swing, faint: it gives the line depth.
-        context.stroke(path(depth), with: along(alpha * 0.3), style: round)
         let bright = path(main)
+        if heat > 0.02 {
+            // Light caught between the thread and its other plane of swing.
+            var sheet = bright
+            for (j, y) in depth.enumerated().reversed() {
+                sheet.addLine(to: CGPoint(x: x0 + Double(j) / Double(depth.count - 1) * half * 2, y: cy + y))
+            }
+            sheet.closeSubpath()
+            context.fill(sheet, with: along(alpha * 0.2 * heat))
+        }
+        // That plane, faint, and a third between them: they give it depth.
+        context.stroke(path(depth), with: along(alpha * 0.34), style: round)
+        context.stroke(path(zip(main, depth).map { ($0 - $1) * 0.42 }), with: along(alpha * 0.2), style: round)
         var lit = context
         lit.addFilter(.shadow(color: p.glow.opacity(0.25 + 0.75 * heat).color, radius: (3 + 7 * heat) / 2))
         lit.stroke(bright, with: along(alpha), style: StrokeStyle(lineWidth: 1.5 + 0.35 * heat, lineCap: .round, lineJoin: .round))

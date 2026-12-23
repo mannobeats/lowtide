@@ -1,6 +1,6 @@
 // lowtide-voice: Lowtide's on-device dictation. Hold (or tap) the
 // shortcut, speak, and the words go into the app you're in. Speech is
-// recognised on this Mac by Parakeet or Phonon-2 (Core ML, Neural Engine)
+// recognized on this Mac by Parakeet or Phonon-2 (Core ML, Neural Engine)
 // or Qwen3-ASR (MLX, GPU); nothing leaves it. The only network use is
 // downloading a model when the user asks for one.
 //
@@ -29,12 +29,14 @@
 //            "action" (open-settings | allow-accessibility |
 //            allow-microphone | download-model | paste-last). The app
 //            follows done, empty and error with idle once they're shown.
-//        {"type":"level","value":0…1}             ~30 Hz while recording
+//        {"type":"level","value":0…1}             ~45 Hz while recording
+//        {"type":"mic","name":"…","fallback":bool}  the microphone that opened;
+//                                                 fallback: not the picked one
 //        {"type":"preview","text":"…"}
 //        {"type":"result","text":"…","raw":"…","app":"…","bundleId":"…",
 //         "method":"…","typed":bool,"secure":bool,…}
 //        {"type":"download","model":"…","progress":0…1,"done":bool,"error":"…"}
-//        {"type":"model","model":"…","state":"loading|ready|error","message":"…"}
+//        {"type":"model","model":"…","state":"missing|loading|ready|asleep|error","message":"…"}
 //        {"type":"shortcut","shortcut":{…},"label":"…"}
 //        {"type":"devices","devices":[{"uid":"…","name":"…","isDefault":bool}]}
 //        {"type":"access","shortcut":bool,"polish":bool,"fnUsage":n|null}
@@ -49,6 +51,7 @@
 //   lowtide-voice --self-test
 
 import AppKit
+import CoreAudio
 import Foundation
 
 let arguments = CommandLine.arguments
@@ -76,6 +79,25 @@ if arguments.contains("--self-test") {
     precondition(Text.fitted(", fine", after: "ok") == ", fine")
     precondition(Text.fitted("hello", after: "") == "hello")
     precondition(Insert.chromiumMajor("155.0.7727.12") == 155 && Insert.chromiumMajor("A") == nil)
+    // Which microphone listens, in every case that has gone wrong.
+    let usb = Devices.Device(id: 1, uid: "usb", name: "Desk", transport: kAudioDeviceTransportTypeUSB)
+    let own = Devices.Device(id: 2, uid: "own", name: "MacBook", transport: kAudioDeviceTransportTypeBuiltIn)
+    let buds = Devices.Device(id: 3, uid: "buds", name: "Buds", transport: kAudioDeviceTransportTypeBluetooth)
+    let loop = Devices.Device(id: 4, uid: "loop", name: "Bridge", transport: kAudioDeviceTransportTypeVirtual)
+    func order(_ devices: [Devices.Device], _ picked: String?, _ current: UInt32?, avoid: Bool = true) -> [UInt32] {
+        Devices.order(devices, picked: picked, defaultID: current, avoidBluetooth: avoid).map(\.id)
+    }
+    precondition(order([usb, own, buds], "usb", 2) == [1, 2, 3], "the picked one, then the default")
+    precondition(order([own, buds], "usb", 3) == [2, 3], "the picked one is gone: past a headset to the Mac's own")
+    precondition(order([own, buds], nil, 3, avoid: false) == [3, 2], "a headset when it's welcome")
+    precondition(order([buds, loop], "usb", nil) == [3], "any real microphone, never a loopback")
+    precondition(order([loop], "loop", nil) == [4], "a loopback only when picked")
+    precondition(order([], "usb", nil).isEmpty)
+    // Speech over the chime counts; the chime alone doesn't.
+    var chimed = [Float](repeating: 0, count: 16_000)
+    for index in 3_200..<8_000 { chimed[index] = 0.1 * sin(Float(index) * 0.26) }
+    precondition(!Audio.silent(chimed) && Audio.silent(chimed, ignoring: 3_200..<8_000))
+    InputStream.checkMix()
     let clockBefore = Clock.now()
     let huge = Clock.event(.max)
     precondition(huge >= clockBefore && huge <= Clock.now(), "a timestamp too large to convert reads as now")

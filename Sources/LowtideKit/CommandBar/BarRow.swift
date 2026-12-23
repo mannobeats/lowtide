@@ -12,7 +12,7 @@ public enum BarSource: String, Codable, CaseIterable, Sendable {
 public enum BarIcon: Equatable, Sendable {
     /// Finder's icon for a file, folder or app.
     case file(String)
-    /// An SF Symbol, optionally in the destructive colour.
+    /// An SF Symbol, optionally in the destructive color.
     case symbol(String, destructive: Bool = false)
     /// One of the app's own glyphs (`Resources/glyphs`).
     case glyph(String)
@@ -70,7 +70,7 @@ public struct BarRow: Identifiable {
     public var value: String?
     public var shortcut: String?
     public var path: String?
-    /// What Return copies (answers, emoji, colours).
+    /// What Return copies (answers, emoji, colors).
     public var copy: String?
     /// What Tab puts in the field (calculator results).
     public var reuse: String?
@@ -96,6 +96,20 @@ public struct BarRow: Identifiable {
     /// The folded title and keywords, worked out once (`indexed()`) so
     /// ranking doesn't fold a thousand emoji names on every keystroke.
     public private(set) var candidate: Ranking.Candidate?
+
+    /// "volume 40" says what Return will do: "59% → 40%", or "90 min".
+    public func set(to argument: Int) -> BarRow {
+        guard let number else { return self }
+        var row = self
+        let level = min(max(argument, number.lowerBound), number.upperBound)
+        row.subtitle = nil
+        if number == 0...100 {
+            row.value = value.map { $0 == "\(level)%" ? $0 : "\($0) → \(level)%" } ?? "\(level)%"
+        } else {
+            row.value = "\(level) min"
+        }
+        return row
+    }
 
     /// The row with its search text folded in advance.
     public func indexed() -> BarRow {

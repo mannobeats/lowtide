@@ -42,7 +42,7 @@ public struct QuickControlsState: Equatable, Sendable {
 }
 
 /// The system controls the bar drives. The real ones live with the System
-/// tools (keep awake, display, audio, colour picker); the app wires them in
+/// tools (keep awake, display, audio, color picker); the app wires them in
 /// at launch (`CommandBarHooks.quickControls`).
 public protocol QuickControls: Sendable {
     /// The controls' state, or nil when there are none (then the bar shows no Tools).
@@ -74,7 +74,7 @@ public struct NoQuickControls: QuickControls {
     public func pickColor() async -> String? { nil }
 }
 
-/// Every way to write a colour the bar picked: HEX, RGB, HSL, OKLCH, SwiftUI.
+/// Every way to write a color the bar picked: HEX, RGB, HSL, OKLCH, SwiftUI.
 public enum ColorFormats {
     public static func rgb(_ hex: String) -> (Int, Int, Int)? {
         var text = hex.trimmingCharacters(in: .whitespaces)

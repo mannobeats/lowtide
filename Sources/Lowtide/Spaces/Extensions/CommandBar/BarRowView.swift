@@ -5,7 +5,6 @@ import SwiftUI
 /// subtitle, and on the right its value, keys or kind.
 struct BarRowView: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let row: BarRow
     let selected: Bool
     /// ⌘1–9 for Quick access rows.
@@ -25,17 +24,19 @@ struct BarRowView: View {
                 }
             if row.answer {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(row.title).font(.title(.xl)).monospacedDigit().foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(row.title.masked).font(.title(.xl)).monospacedDigit().foregroundStyle(palette.ink.color).lineLimit(1)
                         .textSelection(.enabled)
-                    Text(row.subtitle ?? "").font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                        .modifier(PersonalRow(on: row.personal))
+                    Text((row.subtitle ?? "").masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
                     highlighted.font(.ui(.md)).foregroundStyle(palette.ink.color).lineLimit(1)
                     if let subtitle = row.subtitle {
-                        Text(shown(subtitle)).font(.ui(.md)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                        Text(subtitle.masked).font(.ui(.md)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
                     }
                 }
+                .modifier(PersonalRow(on: row.personal))
             }
             Spacer(minLength: Space.sm)
             accessory
@@ -50,11 +51,8 @@ struct BarRowView: View {
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 
-    /// Privacy Mode masks hosts, addresses and home folders in subtitles.
-    private func shown(_ text: String) -> String { privacy ? PrivacyText.redact(text) : text }
-
     private var highlighted: Text {
-        let title = row.title
+        let title = row.title.masked
         let ranges = Ranking.highlights(title, query.hasPrefix(":") ? String(query.dropFirst()) : query)
         guard !ranges.isEmpty else { return Text(title) }
         var attributed = AttributedString(title)
@@ -91,7 +89,20 @@ struct BarRowView: View {
     }
 }
 
-/// A row's icon: Finder's icon, an emoji, a colour swatch, or a glyph on a plate.
+/// Blurs a row that is personal as a whole: a file, a saved server, a
+/// script's own output.
+struct PersonalRow: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.privacyBlur() } else { content }
+    }
+}
+
+extension BarRow {
+    var personal: Bool { source == .files || id.hasPrefix("lowtide.ssh:") || id == "script.answer" || id.hasPrefix("link.") }
+}
+
+/// A row's icon: Finder's icon, an emoji, a color swatch, or a glyph on a plate.
 struct BarIconView: View {
     @Environment(\.palette) private var palette
     let icon: BarIcon

@@ -56,12 +56,15 @@ public actor AppIndex {
         return latest
     }
 
-    /// Not something to launch: a helper inside another app, a build output,
-    /// a copy in the Trash or in a cache.
+    /// Not something to launch: a helper inside another app, one of macOS's
+    /// own background agents (hundreds, most without an icon), a build
+    /// output, a copy in the Trash or in a cache.
     static func launchable(_ path: String) -> Bool {
         let skip = ["/.Trash/", "/target/", "/DerivedData/", "/node_modules/", "/build/", "/Caches/", "/.build/",
-                    "/Library/Application Support/"]
+                    "/Library/Application Support/", "/CoreSimulator/", "/Library/Developer/"]
         let inner = path.dropLast(4)
+        if path.hasPrefix("/System/") || path.contains("/Library/") || path.hasPrefix("/usr/"),
+           !path.contains("/Applications/"), path != "/System/Library/CoreServices/Finder.app" { return false }
         return !inner.contains(".app/") && !skip.contains { path.contains($0) }
     }
 
