@@ -1,7 +1,7 @@
 import Foundation
 
 /// Small Mac tools the command bar, ⌘K and the widgets run: keep awake,
-/// display brightness and extra XDR brightness, the screen colour picker,
+/// display brightness and extra XDR brightness, the screen color picker,
 /// and sound. None needs root or leaves anything running after the app quits.
 public enum Tools {
     /// Posted (on the main queue) whenever a tool's state changes, so menus,

@@ -80,8 +80,6 @@ struct RuntimesPage: View {
                 }
                 .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
                 .card()
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
                 .padding(.horizontal, Space.page + 4)
                 .padding(.top, Space.xs)
                 .padding(.bottom, Space.xxl)

@@ -8,6 +8,17 @@ struct SiliconPage: View {
     @Environment(\.palette) private var palette
     var model = SystemModel.shared
 
+    @ViewBuilder
+    private func panels(_ sample: SystemSample) -> some View {
+        Group {
+            PowerPanel(sample: sample)
+            BandwidthPanel(sample: sample, chip: model.chip)
+            ThermalPanel(sample: sample, fans: model.detail?.fans ?? [])
+        }
+        .frame(minWidth: 180, idealWidth: 180, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .card(padding: Space.lg)
+    }
+
     var body: some View {
         PageScaffold {
             PageHero(title, detail: detail, art: "system") {
@@ -16,11 +27,9 @@ struct SiliconPage: View {
         } content: {
             SiliconMap()
             if let sample = model.latest {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: Space.xl, alignment: .top)],
-                          alignment: .leading, spacing: Space.xl) {
-                    PowerPanel(sample: sample).card(padding: Space.lg)
-                    BandwidthPanel(sample: sample, chip: model.chip).card(padding: Space.lg)
-                    ThermalPanel(sample: sample, fans: model.detail?.fans ?? []).card(padding: Space.lg)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: Space.xl) { panels(sample) }.fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: Space.xl) { panels(sample) }
                 }
             }
             Timelines(model: model)

@@ -275,6 +275,8 @@ struct ProcessesPage: View {
 
 private struct NameCell: View {
     @Environment(\.palette) private var palette
+    /// On the selection's accent color, the table's own white.
+    @Environment(\.backgroundProminence) private var prominence
     let node: ProcessNode
     let compact: Bool
 
@@ -286,28 +288,33 @@ private struct NameCell: View {
                 ProcessIcon(app: node.icon, size: 18)
             }
             Text(node.name.masked).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle((node.owned || node.system ? palette.ink : palette.ink3).color)
+                .foregroundStyle(ink(node.owned || node.system ? palette.ink : palette.ink3, 1))
             if let children = node.children {
-                Text("\(children.count)").font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                Text("\(children.count)").font(.ui(.xxs)).monospacedDigit().foregroundStyle(ink(palette.ink3, 0.8))
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(palette.fill.color, in: .capsule)
                     .accessibilityLabel("\(children.count) processes")
             } else if !compact {
-                Text(String(node.process.pid)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
+                Text(String(node.process.pid)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(ink(palette.ink4, 0.7))
             }
         }
         .help(node.children == nil ? (node.process.path ?? node.name).masked : "")
+    }
+
+    private func ink(_ color: ColorValue, _ share: Double) -> AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(.primary.opacity(share)) : AnyShapeStyle(color.color)
     }
 }
 
 /// A number in a column: the busiest few stand out.
 private struct Cell: View {
     @Environment(\.palette) private var palette
+    @Environment(\.backgroundProminence) private var prominence
     let text: String
     let loud: Bool
     var body: some View {
         Text(text).font(.ui(.sm)).monospacedDigit()
-            .foregroundStyle((loud ? palette.ink : palette.ink3).color)
+            .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary.opacity(loud ? 1 : 0.8)) : AnyShapeStyle((loud ? palette.ink : palette.ink3).color))
     }
 }
 

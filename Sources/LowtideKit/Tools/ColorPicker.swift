@@ -1,6 +1,6 @@
 import AppKit
 
-/// The screen colour picker: macOS's own magnifier loupe (NSColorSampler).
+/// The screen color picker: macOS's own magnifier loupe (NSColorSampler).
 /// Needs no Screen Recording permission.
 @MainActor
 public enum ColorPicker {
@@ -20,7 +20,7 @@ public enum ColorPicker {
 
     private static var sampler: NSColorSampler?
 
-    /// Shows the loupe; copies the colour clicked as hex and returns it, or
+    /// Shows the loupe; copies the color clicked as hex and returns it, or
     /// nil on Escape.
     public static func pick(copy: Bool = true) async -> Picked? {
         await withCheckedContinuation { continuation in

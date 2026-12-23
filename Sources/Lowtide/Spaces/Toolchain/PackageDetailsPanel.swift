@@ -3,9 +3,10 @@ import SwiftUI
 
 /// Everything known about one package: what it is, the versions, links,
 /// where it's installed, dependencies, notes; Update and Uninstall at the
-/// bottom. Lives in the window's inspector.
+/// bottom. Sits beside the list.
 struct PackageDetailsPanel: View {
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var queue = ToolUpdateQueue.shared
     let item: InventoryItem
     let onUpdate: () -> Void
@@ -130,7 +131,7 @@ struct PackageDetailsPanel: View {
             }
         }
         .padding(.horizontal, Space.lg)
-        .phaseAnimator([0.5, 1]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.8) }
+        .phaseAnimator(reduceMotion ? [1] : [0.5, 1]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.8) }
         .accessibilityLabel("Loading details")
     }
 

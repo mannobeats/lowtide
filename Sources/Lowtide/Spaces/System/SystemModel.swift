@@ -173,7 +173,7 @@ final class SystemModel {
 
 extension View {
     /// Keeps the system model sampling while this view is on screen and its
-    /// window is visible (not minimised, hidden or covered).
+    /// window is visible (not minimized, hidden or covered).
     func systemFeed(_ reason: String, _ feeds: SystemModel.Feeds = .metrics) -> some View {
         background(SystemFeedAnchor(reason: reason, feeds: feeds).frame(width: 0, height: 0))
     }

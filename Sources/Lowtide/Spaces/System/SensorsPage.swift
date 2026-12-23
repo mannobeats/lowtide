@@ -54,7 +54,6 @@ struct SensorsPage: View {
                     .padding(.horizontal, Space.xxl)
                     .padding(.top, Space.sm)
                     .padding(.bottom, Space.xxl)
-                    .frame(maxWidth: 1180, alignment: .topLeading)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollContentBackground(.hidden)
@@ -125,8 +124,7 @@ private struct HeatMap: View {
         case .performance: 5
         case .cpuDie: 4
         case .gpu, .die: 3
-        case .memory: 2
-        default: 1.4
+        default: 2
         }
     }
 

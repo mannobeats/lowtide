@@ -266,7 +266,7 @@ public final class XDRBoost {
         // Resident on every Space: bound to one, the boost slid off screen
         // for a whole swipe and the presents that hold the headroom paused.
         window.collectionBehavior = [.ignoresCycle, .fullScreenAuxiliary, .canJoinAllApplications, .canJoinAllSpaces, .stationary]
-        // A flat colour needs no resolution.
+        // A flat color needs no resolution.
         layer.drawableSize = CGSize(width: side, height: side)
         let view = NSView(frame: NSRect(origin: .zero, size: frame.size))
         view.wantsLayer = true

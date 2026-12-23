@@ -28,7 +28,7 @@ struct UpdatePlanSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Update plan").font(.ui(.lg, .semibold)).foregroundStyle(palette.ink.color)
-                Text("Safest first. Major versions start unticked. Each manager updates one package at a time, then checks the result.")
+                Text("Safest first. Major versions start unchecked.")
                     .font(.ui(.sm)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, Space.xl).padding(.top, Space.xl).padding(.bottom, Space.md)

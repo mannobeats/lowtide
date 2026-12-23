@@ -172,8 +172,6 @@ struct RecipePage: View {
                         SkeletonRows(count: 5, rowHeight: 64).card()
                     }
                 }
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
                 .padding(.horizontal, Space.page + 4)
                 .padding(.top, Space.xs)
                 .padding(.bottom, Space.xxl)
