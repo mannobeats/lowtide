@@ -347,6 +347,27 @@ final class AppsScratch {
     }
 }
 
+@Suite struct TreemapLayoutTests {
+    @Test func areasFollowWeightsAndNothingOverlaps() {
+        let box = CGRect(x: 10, y: 20, width: 600, height: 340)
+        let weights: [Double] = [6, 0, 6, 4, 3, 2, 2, 1, 0.01]
+        let rects = TreemapLayout.rects(weights, in: box)
+        let total = weights.reduce(0, +)
+        for (weight, rect) in zip(weights, rects) where weight > 0 {
+            #expect(abs(rect.width * rect.height - weight / total * box.width * box.height) < 0.5)
+            #expect(box.insetBy(dx: -0.01, dy: -0.01).contains(rect))
+        }
+        #expect(rects[1].isNull)
+        for (i, a) in rects.enumerated() where !a.isNull {
+            for b in rects[(i + 1)...] where !b.isNull { #expect(a.insetBy(dx: 0.01, dy: 0.01).intersection(b).isEmpty) }
+        }
+        // The big ones stay close to square.
+        #expect(rects.prefix(5).filter { !$0.isNull }.allSatisfy { max($0.width / $0.height, $0.height / $0.width) < 3 })
+        #expect(TreemapLayout.rects([], in: box).isEmpty)
+        #expect(TreemapLayout.rects([1], in: .zero) == [.null])
+    }
+}
+
 @Suite struct AppsDiskUsageTests {
     @Test func countsAllocatedBytesOnceForHardLinks() async throws {
         let s = AppsScratch()

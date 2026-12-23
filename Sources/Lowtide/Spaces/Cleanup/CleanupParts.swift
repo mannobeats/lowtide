@@ -58,15 +58,78 @@ enum Clean {
                 if let bytes {
                     Text(LowtideFormat.bytes(bytes))
                 } else if measuring {
-                    Text("Measuring").foregroundStyle(palette.ink4.color).phaseAnimator([0.4, 1]) { $0.opacity($1) }
+                    Capsule().fill(palette.fill.color).frame(width: 44, height: 8).accessibilityLabel("Measuring")
                 } else {
                     Text("–").foregroundStyle(palette.ink4.color)
                 }
             }
             .font(.mono(.xs))
             .monospacedDigit()
+            .lineLimit(1)
             .foregroundStyle((strong ? palette.ink : palette.ink2).color)
             .contentTransition(.numericText())
+        }
+    }
+
+    /// How big a thing is next to the biggest one, as a bar.
+    struct Share: View {
+        @Environment(\.palette) private var palette
+        @Environment(\.spaceHue) private var hue
+        let fraction: Double
+        let quiet: Bool
+
+        init(_ bytes: Int64?, of max: Int64, quiet: Bool = false) {
+            fraction = max > 0 ? Double(bytes ?? 0) / Double(max) : 0
+            self.quiet = quiet
+        }
+
+        var body: some View {
+            GeometryReader { geo in
+                Capsule().fill((quiet ? palette.ink4.opacity(0.6) : palette.place(hue).opacity(0.75)).color)
+                    .frame(width: fraction > 0 ? max(3, geo.size.width * min(fraction, 1)) : 0, height: 4)
+                    .frame(maxHeight: .infinity)
+                    .animation(Motion.slow, value: fraction)
+            }
+            .frame(height: 12)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// A capsule that turns something on, or goes somewhere.
+    struct Chip: View {
+        @Environment(\.palette) private var palette
+        @State private var hovering = false
+        let text: String
+        let symbol: String?
+        let on: Bool
+        let personal: Bool
+        let action: () -> Void
+
+        init(_ text: String, symbol: String? = nil, on: Bool, personal: Bool = false, action: @escaping () -> Void) {
+            self.text = text
+            self.symbol = symbol
+            self.on = on
+            self.personal = personal
+            self.action = action
+        }
+
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+                    if personal { Text(text).privacyBlur() } else { Text(text) }
+                }
+                .font(.ui(.xs, on ? .medium : .regular)).lineLimit(1)
+                .foregroundStyle((on ? palette.ink : hovering ? palette.ink2 : palette.ink3).color)
+                .padding(.horizontal, 11).frame(height: 24)
+                .background((on ? palette.selectedBrand : hovering ? palette.selected : palette.fill).color, in: .capsule)
+                .overlay { if on { Capsule().strokeBorder(palette.edge) } }
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .animation(Motion.fast, value: hovering)
+            .accessibilityAddTraits(on ? .isSelected : [])
         }
     }
 
@@ -101,10 +164,9 @@ enum Clean {
         struct Item { let path: String; let name: String; let bytes: Int64? }
 
         static func request(_ items: [Item], run: @escaping @MainActor () -> Void) -> ConfirmRequest {
-            let label = items.count == 1 ? "“\(items[0].name)”" : "\(items.count) items"
+            let label = items.count == 1 ? shown("“\(items[0].name)”", "this item") : "\(items.count) items"
             let bytes = items.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
-            return ConfirmRequest(title: "Move \(label) to the Trash?",
-                                  message: "\(label) (\(LowtideFormat.bytes(bytes))) go to the Trash. You can put them back until you empty it.",
+            return ConfirmRequest(title: "Move \(label) to the Trash?", message: "\(LowtideFormat.bytes(bytes)). You can put \(items.count == 1 ? "it" : "them") back.",
                                   confirm: "Move to Trash", action: run)
         }
 
@@ -116,7 +178,7 @@ enum Clean {
                 let gone = Set(outcome.removed)
                 let bytes = items.filter { gone.contains($0.path) }.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
                 done(outcome.removed)
-                report(moved: outcome.removed.count, bytes: bytes, refused: outcome.refused.map { (CleanupFS.name($0.path), $0.reason) },
+                report(moved: outcome.removed.count, bytes: bytes, refused: outcome.refused.map { (shown(CleanupFS.name($0.path), "An item"), $0.reason) },
                        undo: outcome.undoable, restored: restored)
             }
         }

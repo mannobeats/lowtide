@@ -36,8 +36,22 @@ func appsNames(_ names: [String]) -> String {
     return shown.dropLast().joined(separator: ", ") + " and " + shown.last!
 }
 
-/// `last opened 3 days ago`, `never opened`.
-func appsLastOpened(_ date: Date?) -> String {
-    guard let date else { return "never opened" }
-    return "opened \(LowtideFormat.ago(date))"
+/// `Opened 3 days ago`; for an app that left no trace of running, when it
+/// came to the Mac.
+func appsLastOpened(_ app: InstalledApp) -> String? {
+    if let used = app.lastUsed { return "Opened \(LowtideFormat.ago(used))" }
+    return app.added.map { "Added \(LowtideFormat.ago($0))" }
+}
+
+/// Add-ons' own icon files, read once.
+enum AddonIcons {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func image(_ path: String) -> NSImage? {
+        if let hit = cache.object(forKey: path as NSString) { return hit.isValid ? hit : nil }
+        // An unreadable one is remembered too: rows ask on every redraw.
+        let image = NSImage(contentsOfFile: path) ?? NSImage()
+        cache.setObject(image, forKey: path as NSString)
+        return image.isValid ? image : nil
+    }
 }

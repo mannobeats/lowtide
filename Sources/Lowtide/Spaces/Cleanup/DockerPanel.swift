@@ -12,30 +12,21 @@ struct DockerPanel: View {
         Group {
             switch store.inventory?.state {
             case nil:
-                if store.loading {
-                    Pane("Docker") {
-                        HStack(spacing: Space.sm) {
-                            ProgressView().controlSize(.small)
-                            Text("Asking Docker what it stores…").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                        }
-                        .padding(.horizontal, Space.lg).padding(.bottom, Space.lg)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+                if store.loading { SkeletonRows(count: 3, rowHeight: 44).card() }
             case .missing:
                 EmptyView()
             case .stopped:
-                Pane("Docker") {
-                    HStack(spacing: Space.md) {
-                        Clean.Tile(symbol: "shippingbox")
-                        Text("Docker isn't running, so its images and volumes can't be listed.")
-                            .font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                        Spacer()
-                        Button { store.startDocker() } label: { Label("Start Docker", systemImage: "play.fill") }
-                            .buttonStyle(.lowtide(.secondary, size: .small))
+                HStack(spacing: Space.md) {
+                    Clean.Tile(symbol: "shippingbox")
+                    Text("Docker").font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
+                    Text(store.starting ? "Starting" : "Not running").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    Spacer()
+                    if store.starting { ProgressView().controlSize(.small) } else {
+                        Button("Start") { store.startDocker() }.buttonStyle(.lowtide(.secondary, size: .small))
                     }
-                    .padding(.horizontal, Space.lg).padding(.bottom, Space.lg)
                 }
+                .padding(.horizontal, Space.lg).frame(height: 56)
+                .card()
             case .running:
                 if let inventory = store.inventory { DockerManager(inventory: inventory, store: store, search: search) }
             }
@@ -75,68 +66,58 @@ private struct DockerManager: View {
         let rows = self.rows
         let removable = rows.filter { $0.blocked == nil }.map(\.id)
         let chosen = rows.filter { store.checks.has($0.id) }
-        Pane("Docker") {
-            HStack(spacing: Space.sm) {
-                Text("\(LowtideFormat.bytes(inventory.unusedImageBytes)) in unused images · version \(Text(inventory.version ?? "?").font(.mono(.xxs)))")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+        Pane("Docker", subtitle: "\(LowtideFormat.bytes(inventory.unusedImageBytes)) in unused images") {
+            HStack(spacing: Space.xs) {
                 if store.loading { ProgressView().controlSize(.mini) }
-                IconButton("arrow.clockwise", help: "Refresh Docker") { store.refresh() }
+                IconButton("arrow.clockwise", help: "Look again") { store.refresh() }.disabled(store.loading)
             }
         } content: {
             VStack(spacing: 0) {
-                HStack {
+                PageToolbar {
                     Segmented($tab, [(.images, "Images"), (.containers, "Containers"), (.volumes, "Volumes"), (.cache, "Build cache")],
                               counts: [.images: inventory.images.count, .containers: inventory.containers.count, .volumes: inventory.volumes.count])
-                    Spacer()
+                } trailing: {
+                    if tab != .cache {
+                        if filter != .all { Clean.Chip(label(filter), symbol: "xmark", on: true) { filter = .all } }
+                        FilterField(text: $localSearch, prompt: "Name or ID")
+                        IconMenu("line.3.horizontal.decrease", help: "Filter") {
+                            Picker("Show", selection: $filter) { ForEach(filters, id: \.self) { Text(label($0)).tag($0) } }.pickerStyle(.inline)
+                        }
+                    }
                 }
-                .padding(.horizontal, Space.lg).padding(.vertical, Space.sm)
-                .hairline(.top)
+                .padding(.horizontal, Space.lg).padding(.bottom, Space.md)
                 Hairline()
                 if tab == .cache {
                     BuildCache(inventory: inventory, store: store)
+                } else if rows.isEmpty {
+                    EmptyState(filter == .all && localSearch.isEmpty ? "No \(kind.rawValue)s" : "Nothing matches", symbol: "shippingbox").frame(height: 180)
                 } else {
-                    HStack(spacing: Space.sm) {
-                        Segmented($filter, filters.map { ($0, label($0)) })
-                        Spacer()
-                        FilterField(text: $localSearch, prompt: "Filter by name or id")
+                    let bytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
+                    HStack(spacing: Space.md) {
+                        Checkbox(store.checks.state(of: removable), label: "Select all", enabled: !removable.isEmpty) {
+                            store.checks.set(removable, on: store.checks.state(of: removable) != .on)
+                        }
+                        Text(chosen.isEmpty ? LowtideFormat.count(rows.count, kind.rawValue)
+                             : "\(LowtideFormat.count(chosen.count, kind.rawValue)) · \(LowtideFormat.bytes(bytes))")
+                            .font(.ui(.xs)).monospacedDigit().foregroundStyle((chosen.isEmpty ? palette.ink3 : palette.ink).color)
+                        Spacer(minLength: Space.sm)
+                        if !chosen.isEmpty {
+                            Button("Delete") { confirm = request(chosen.map(\.id)) }.buttonStyle(.lowtide(.destructive, size: .small))
+                        }
                     }
-                    .padding(.horizontal, Space.lg).padding(.vertical, Space.sm)
-                    Hairline()
-                    Clean.SelectAll(state: store.checks.state(of: removable),
-                                    text: "\(rows.count) shown, \(removable.count) can be deleted",
-                                    onChange: { store.checks.set(removable, on: $0) }) {
-                        Text("Size").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    }
-                    if rows.isEmpty {
-                        EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease.circle", message: "Try another filter or search.")
-                            .frame(height: 160)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(rows) { row in
-                                    rowView(row, order: removable)
-                                    Hairline(inset: 42)
-                                }
+                    .padding(.leading, Space.sm).padding(.trailing, Space.lg)
+                    .frame(height: 40)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            let biggest = rows.first?.bytes ?? 0
+                            ForEach(rows) { row in
+                                Hairline(inset: 42)
+                                rowView(row, order: removable, biggest: biggest)
                             }
                         }
-                        .frame(maxHeight: 384)
                     }
-                    if !chosen.isEmpty {
-                        let bytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
-                        HStack(spacing: Space.md) {
-                            Text("\(LowtideFormat.count(chosen.count, kind.rawValue)) selected · \(LowtideFormat.bytes(bytes))")
-                                .font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                            Spacer()
-                            Button("Clear") { store.checks.clear() }.buttonStyle(.lowtide(.quiet, size: .small))
-                            Button("Delete \(LowtideFormat.count(chosen.count, kind.rawValue))") {
-                                confirm = request(chosen.map(\.id))
-                            }
-                            .buttonStyle(.lowtide(.destructive, size: .small))
-                        }
-                        .padding(.horizontal, Space.lg)
-                        .frame(height: 44)
-                        .hairline(.top)
-                    }
+                    .frame(height: min(CGFloat(rows.count) * 47, 384))
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             }
         }
@@ -168,8 +149,8 @@ private struct DockerManager: View {
     private func label(_ filter: Filter) -> String {
         switch filter {
         case .all: "All"
-        case .unused: "No containers"
-        case .dangling: "Dangling"
+        case .unused: "Unused"
+        case .dangling: "Untagged"
         case .used: "In use"
         case .stopped: "Stopped"
         case .running: "Running"
@@ -235,17 +216,18 @@ private struct DockerManager: View {
         return list.filter { row in words.allSatisfy { row.search.contains($0) } }.sorted { $0.bytes > $1.bytes }
     }
 
-    private func rowView(_ row: Row, order: [String]) -> some View {
-        Clean.CheckRow(checked: store.checks.has(row.id), disabled: row.blocked != nil, label: "Select \(row.id)", help: row.blocked,
+    private func rowView(_ row: Row, order: [String], biggest: Int64) -> some View {
+        Clean.CheckRow(checked: store.checks.has(row.id), disabled: row.blocked != nil, label: "Select \(Clean.shown(row.title, kind.rawValue))", help: row.blocked,
                        onCheck: { store.checks.toggle(row.id, in: order) }) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(row.dimTitle ? .ui(.xs) : .mono(.xs))
-                    .foregroundStyle((row.dimTitle ? palette.ink3 : palette.ink).color).lineLimit(1)
-                Text(row.subtitle).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                    .foregroundStyle((row.dimTitle ? palette.ink3 : palette.ink).color).lineLimit(1).truncationMode(.middle).privacyBlur()
+                Text(row.subtitle).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).privacyBlur()
             }
             Spacer(minLength: Space.sm)
             Text(row.status).font(.ui(.xs)).foregroundStyle((row.statusTone == .ok ? palette.ok : row.blocked == nil ? palette.ink2 : palette.ink3).color)
-                .lineLimit(1).frame(width: 140, alignment: .trailing)
+                .lineLimit(1).frame(width: 120, alignment: .trailing)
+            Clean.Share(row.bytes, of: biggest, quiet: row.blocked != nil).frame(width: 84)
             Clean.SizeLabel(bytes: row.bytes).frame(width: 80, alignment: .trailing)
         } menu: {
             if let blocked = row.blocked {
@@ -266,8 +248,8 @@ private struct DockerManager: View {
         let bytes = ids.compactMap { sizes[$0] }.reduce(0, +)
         return ConfirmRequest(
             title: "Delete \(LowtideFormat.count(ids.count, "Docker \(kind.rawValue)"))?",
-            message: "Permanently delete \(LowtideFormat.count(ids.count, "Docker \(kind.rawValue)")) (\(LowtideFormat.bytes(bytes))). Docker has no trash for these. "
-                + (kind == .volume ? "Volumes hold data such as databases. Deleted volumes cannot be recovered." : "Images can be pulled or built again."),
+            message: "\(LowtideFormat.bytes(bytes)), for good: Docker has no trash."
+                + (kind == .volume ? " Volumes hold data such as databases." : ""),
             confirm: "Delete \(LowtideFormat.count(ids.count, kind.rawValue))") {
                 store.remove(kind, ids, sizes: sizes)
             }
@@ -283,11 +265,10 @@ private struct BuildCache: View {
     var body: some View {
         HStack(spacing: Space.lg) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(Text("\(LowtideFormat.bytes(inventory.buildCacheBytes)) of build layers").foregroundStyle(palette.ink.color))\(Text(", \(LowtideFormat.bytes(inventory.buildCacheReclaimable)) not used by any build in progress").foregroundStyle(palette.ink3.color))")
-                    .font(.ui(.sm)).monospacedDigit()
-                Text("The next build of each image runs slower once, then caches again.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("\(LowtideFormat.bytes(inventory.buildCacheBytes)) of build layers").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+                Text("\(LowtideFormat.bytes(inventory.buildCacheReclaimable)) unused").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
             }
+            .monospacedDigit()
             Spacer()
             Button {
                 store.prune(all: false)
@@ -302,7 +283,7 @@ private struct BuildCache: View {
             Button {
                 confirm = ConfirmRequest(
                     title: "Clear the whole build cache?",
-                    message: "Delete all \(LowtideFormat.bytes(inventory.buildCacheBytes)) of Docker build layers, including ones a build may still use. The next build of each image starts from scratch. Docker has no trash for these.",
+                    message: "\(LowtideFormat.bytes(inventory.buildCacheBytes)), for good. The next build of each image starts from scratch.",
                     confirm: "Delete build cache") { store.prune(all: true) }
             } label: {
                 HStack(spacing: 5) {

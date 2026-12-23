@@ -13,7 +13,7 @@ struct AddonsPage: View {
                 Segmented($model.view, [(.addons, "All add-ons"), (.plugins, "Audio plug-ins")])
             } action: {
                 let scanning = model.view == .addons ? model.scanning : model.pluginsScanning
-                IconButton("arrow.clockwise", help: scanning ? "Scanning…" : "Scan again") {
+                IconButton("arrow.clockwise", help: scanning ? "Looking" : "Look again") {
                     if model.view == .addons { model.scan() } else { model.scanPlugins() }
                 }
                 .disabled(scanning)
@@ -30,11 +30,10 @@ struct AddonsPage: View {
         if model.view == .plugins {
             let all = model.plugins
             let vendors = Set(all.compactMap(\.vendor)).count
-            let bundles = all.reduce(0) { $0 + $1.formats.count }
-            return model.pluginsScanned ? "\(LowtideFormat.count(all.count, "plug-in")) from \(LowtideFormat.count(vendors, "vendor")) · \(bundles) format bundles"
+            return model.pluginsScanned ? "\(LowtideFormat.count(all.count, "plug-in")) from \(LowtideFormat.count(vendors, "vendor")) · \(LowtideFormat.bytes(all.compactMap(\.bytes).reduce(0, +)))"
                 : "Looking through the plug-in folders"
         }
-        guard let addons = model.addons else { return "Looking through your folders, browsers and Library" }
+        guard let addons = model.addons else { return "Looking through browsers and Library" }
         let bytes = addons.compactMap(\.bytes).reduce(0, +) + model.plugins.compactMap(\.bytes).reduce(0, +)
         return "\(LowtideFormat.count(addons.count + model.plugins.count, "add-on")) · \(LowtideFormat.bytes(bytes))"
     }
@@ -44,26 +43,19 @@ struct AddonsPage: View {
 struct AddonKind: Identifiable {
     var id: Addon.Kind
     var label: String
-    var about: String
+    /// What a person has to know to manage it; nil when the name says it.
+    var about: String?
     var symbol: String
 
     static let all: [AddonKind] = [
-        AddonKind(id: .browser, label: "Browser extensions",
-                  about: "Extensions in Chrome, Brave, Edge, Arc, Dia, Vivaldi, Opera and Firefox, for every profile. Quit the browser before removing one.",
-                  symbol: "globe"),
-        AddonKind(id: .safari, label: "Safari extensions",
-                  about: "Safari extensions ship inside their apps: switch them off in Safari’s settings, or remove the app to remove them.",
-                  symbol: "safari"),
-        AddonKind(id: .widget, label: "Widgets", about: "Widgets apps add to the desktop and Notification Center. They go with their app.",
-                  symbol: "square.grid.2x2"),
-        AddonKind(id: .screensaver, label: "Screen savers", about: "Screen savers installed for you or for every user.", symbol: "display"),
-        AddonKind(id: .prefpane, label: "Settings panes", about: "Third-party panes at the bottom of System Settings.", symbol: "gearshape"),
-        AddonKind(id: .internet, label: "Internet plug-ins",
-                  about: "Browser plug-ins from the Flash and Java days. No current browser loads them.", symbol: "network"),
-        AddonKind(id: .quicklook, label: "Quick Look plug-ins", about: "Previews Finder’s Quick Look shows for file types it can’t read.",
-                  symbol: "eye"),
-        AddonKind(id: .spotlight, label: "Spotlight importers", about: "Importers that let Spotlight search inside more kinds of file.",
-                  symbol: "magnifyingglass"),
+        AddonKind(id: .browser, label: "Browser extensions", about: "Quit the browser before removing one", symbol: "globe"),
+        AddonKind(id: .safari, label: "Safari extensions", about: "Part of their apps", symbol: "safari"),
+        AddonKind(id: .widget, label: "Widgets", about: "Part of their apps", symbol: "square.grid.2x2"),
+        AddonKind(id: .screensaver, label: "Screen savers", symbol: "display"),
+        AddonKind(id: .prefpane, label: "Settings panes", symbol: "gearshape"),
+        AddonKind(id: .internet, label: "Internet plug-ins", about: "No current browser loads them", symbol: "network"),
+        AddonKind(id: .quicklook, label: "Quick Look plug-ins", symbol: "eye"),
+        AddonKind(id: .spotlight, label: "Spotlight importers", symbol: "magnifyingglass"),
     ]
 }
 
@@ -109,7 +101,7 @@ private struct AddonsView: View {
             }
         } detail: {
             if model.addons == nil {
-                ScanningState(title: "Looking for add-ons")
+                SkeletonRows(count: 8, rowHeight: 46).padding(.top, Space.page)
             } else if let about = AddonKind.all.first(where: { $0.id == kind }) {
                 KindList(kind: about, addons: visible.filter { $0.kind == kind }).id(kind)
             }
@@ -143,7 +135,7 @@ private struct KindRow: View {
                     .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(label).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    Text(count.map { LowtideFormat.count($0, "item") } ?? "Counting…").font(.ui(.xxs)).foregroundStyle(palette.ink3.color)
+                    Text(count.map { LowtideFormat.count($0, "item") } ?? "Counting").font(.ui(.xxs)).foregroundStyle(palette.ink3.color)
                 }
                 Spacer(minLength: Space.xs)
                 if bytes > 0 { Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color) }
@@ -185,57 +177,39 @@ private struct KindList: View {
     var body: some View {
         let removable = addons.filter(\.removable)
         let order = removable.map(\.id)
-        ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: Space.lg) {
-                        Image(systemName: kind.symbol).font(.system(size: 20)).foregroundStyle(palette.ink2.color)
-                            .frame(width: 44, height: 44).background(palette.fill.color, in: .rect(cornerRadius: Radius.lg))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(kind.label).font(.title(.lg)).foregroundStyle(palette.ink.color)
-                            Text(kind.about).font(.ui(.xs)).foregroundStyle(palette.ink3.color).frame(maxWidth: 520, alignment: .leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Space.md) {
+                    if !removable.isEmpty {
+                        Checkbox(checks.state(of: order), label: "Select all") { checks.set(order, on: checks.state(of: order) != .on) }
                     }
-                    .padding(Space.page)
-                    if addons.isEmpty {
-                        EmptyState("No \(kind.label.lowercased())", symbol: kind.symbol, message: "Nothing of this kind is on this Mac.")
-                            .frame(minHeight: 240)
-                    } else {
-                        if !removable.isEmpty {
-                            HStack(spacing: Space.sm) {
-                                Checkbox(checks.state(of: order), label: "Select all") { checks.set(order, on: checks.state(of: order) != .on) }
-                                Text("\(removable.count) you can remove · \(LowtideFormat.bytes(removable.compactMap(\.bytes).reduce(0, +)))")
-                                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                            }
-                            .padding(.horizontal, Space.lg).frame(height: 32).frame(maxWidth: .infinity, alignment: .leading)
-                            .hairline(.top)
-                        }
-                        ForEach(groups, id: \.source) { group in
-                            Section {
-                                ForEach(group.list) { addon in row(addon, order: order) }
-                            } header: {
-                                HStack {
-                                    Text(group.source).font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                                    Spacer()
-                                    let bytes = group.list.compactMap(\.bytes).reduce(0, +)
-                                    Text("\(group.list.count)\(bytes > 0 ? " · \(LowtideFormat.bytes(bytes))" : "")")
-                                        .font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                                }
-                                .padding(.horizontal, Space.lg).frame(height: 28)
-                                .background(palette.bg.color)
-                                .hairline(.top).hairline(.bottom)
-                            }
-                        }
-                    }
+                    Text(kind.label).font(.title(.lg)).tracking(-0.2).foregroundStyle(palette.ink.color)
+                    if let about = kind.about, !addons.isEmpty { Text(about).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1) }
+                    Spacer(minLength: Space.sm)
+                    let bytes = addons.compactMap(\.bytes).reduce(0, +)
+                    if bytes > 0 { Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color) }
                 }
-                .padding(.bottom, checks.isEmpty ? Space.lg : 64)
+                .padding(.horizontal, Space.lg).frame(height: 60)
+                if addons.isEmpty {
+                    EmptyState("No \(kind.label.lowercased())", symbol: kind.symbol).frame(minHeight: 260)
+                }
+                ForEach(groups, id: \.source) { group in
+                    HStack {
+                        Text(group.source.masked).font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                        Text("\(group.list.count)").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
+                        Spacer()
+                    }
+                    .padding(.horizontal, Space.lg).padding(.top, Space.md).frame(height: 40)
+                    ForEach(group.list) { addon in row(addon, order: order) }
+                }
             }
+            .padding(.bottom, Space.lg)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !checks.isEmpty {
                 let checked = addons.filter { checks.has($0.id) }
-                SelectionBar(count: checks.count, noun: "item",
-                             status: LowtideFormat.bytes(checked.compactMap(\.bytes).reduce(0, +)), working: !model.removing.isEmpty,
-                             clear: { checks.clear() }) {
+                SelectionBar(count: checks.count, noun: "item", status: LowtideFormat.bytes(checked.compactMap(\.bytes).reduce(0, +)),
+                             working: !model.removing.isEmpty, clear: { checks.clear() }) {
                     Button("Move to Trash") { ask(checked) }.buttonStyle(.lowtide(.destructive, size: .small)).disabled(!model.removing.isEmpty)
                 }
                 .padding(Space.sm)
@@ -259,10 +233,14 @@ private struct KindList: View {
                     Text(addon.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
                     if let version = addon.version { Text(version).font(.mono(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1) }
                     if addon.needsAdmin {
-                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(palette.ink4.color).help("Asks for your password, unless the helper is on")
+                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(palette.ink4.color).help("Asks for your password")
                     }
                 }
-                Sensitive(text: Paths.tilde(addon.id), font: .mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                if addon.removable {
+                    Text(Paths.tilde(addon.id)).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle).privacyBlur()
+                } else if let app = addon.app {
+                    Text("In \(((app as NSString).lastPathComponent as NSString).deletingPathExtension)").font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                }
             }
             Spacer(minLength: Space.sm)
             Text(addon.bytes.map(LowtideFormat.bytes) ?? "–").font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
@@ -280,11 +258,10 @@ private struct KindList: View {
                 Button("Move to Trash…", role: .destructive) { ask(addons.filter { checks.targets(addon.id).contains($0.id) }) }
             }
         }
-        .help(addon.removable ? "" : "Ships inside \(addon.app.map { ($0 as NSString).lastPathComponent } ?? "its app"); remove the app to remove it")
     }
 
     @ViewBuilder private func glyph(_ addon: Addon) -> some View {
-        if let icon = addon.icon, let image = NSImage(contentsOfFile: icon) {
+        if let icon = addon.icon, let image = AddonIcons.image(icon) {
             Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
         } else if let app = addon.app {
             AppsIcon(path: app, size: 30)
@@ -298,9 +275,8 @@ private struct KindList: View {
         let items = items.filter(\.removable)
         guard !items.isEmpty else { return }
         confirm = ConfirmRequest(
-            title: "Move \(LowtideFormat.count(items.count, "item")) to the Trash?",
-            message: "\(items.count) \(kind.label.lowercased()), \(LowtideFormat.bytes(items.compactMap(\.bytes).reduce(0, +))). "
-                + "They go to the Trash, so you can put them back until you empty it. System-wide ones ask for your password once.",
+            title: items.count == 1 ? "Move \(items[0].name) to the Trash?" : "Move \(items.count) \(kind.label.lowercased()) to the Trash?",
+            message: "\(appsNames(items.map(\.name))).\(items.contains(where: \.needsAdmin) ? " Asks for your password once." : "")",
             confirm: "Move to Trash"
         ) {
             model.remove(items, label: kind.label)

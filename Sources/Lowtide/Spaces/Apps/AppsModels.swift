@@ -131,40 +131,38 @@ final class InstalledAppsModel {
 
     // MARK: - Uninstalling
 
-    /// Uninstalls several apps: maps each (one at a time, so the disk isn't
-    /// hammered), then moves them all in one batch, so files owned by the
-    /// system ask for the password once, or not at all with the helper.
-    func uninstall(_ targets: [InstalledApp]) {
-        let targets = targets.filter { !$0.protected && removing[$0.id] == nil }
-        guard !targets.isEmpty else { return }
+    /// One app and what goes with it.
+    struct Removal {
+        let app: InstalledApp
+        let items: [Footprint.Item]
+        let paths: [String]
+    }
+
+    /// Uninstalls apps whose files were found and confirmed (`UninstallSheet`),
+    /// in one batch, so files owned by the system ask for the password once,
+    /// or not at all with the helper.
+    func uninstall(_ removals: [Removal]) {
+        let removals = removals.filter { !$0.app.protected && removing[$0.app.id] == nil && !$0.paths.isEmpty }
+        guard !removals.isEmpty else { return }
+        let targets = removals.map(\.app), maps = removals.map(\.items)
         for app in targets { removing[app.id] = "Waiting" }
         let title = targets.count == 1 ? "Uninstalling \(targets[0].name)" : "Uninstalling \(targets.count) apps"
-        let prefixes = prefixes
         Jobs.shared.start(title, page: .appsInstalled) { job in
             defer {
                 for app in targets { self.removing[app.id] = nil }
                 self.bulk = nil
             }
-            var requests: [AppRemover.Request] = []
-            var maps: [[Footprint.Item]] = []
-            for (index, app) in targets.enumerated() {
-                try Task.checkCancellation()
-                self.removing[app.id] = "Mapping"
-                // Mapping is most of the wait; moving is the last stretch.
-                self.report(job, "Mapping \(index + 1) of \(targets.count): \(app.name)", Double(index) / Double(targets.count) * 0.6)
-                let items = (try? await Footprint.scan(Footprint.subject(app: app.path, prefixes: prefixes))) ?? []
-                var paths = items.filter(\.preselected).map(\.path)
-                if !paths.contains(app.path) { paths.insert(app.path, at: 0) }
-                requests.append(AppRemover.Request(name: app.name, paths: paths, quitBundleID: app.bundleID, brewToken: app.brewToken))
-                maps.append(items)
-                self.removing[app.id] = "Waiting"
+            self.report(job, "Starting", 0)
+            let requests = removals.map {
+                AppRemover.Request(name: $0.app.name, paths: $0.paths, quitBundleID: $0.app.bundleID,
+                                   brewToken: $0.paths.contains($0.app.path) ? $0.app.brewToken : nil)
             }
             let report = await AppRemover.remove(requests) { step in
                 Task { @MainActor in
                     if let index = step.request {
                         for (i, app) in targets.enumerated() where i <= index { self.removing[app.id] = i == index ? "Removing" : "Done" }
                     }
-                    self.report(job, step.text, 0.6 + step.fraction * 0.4)
+                    self.report(job, step.text, step.fraction)
                 }
             }
             var done: [InstalledApp] = []
@@ -178,7 +176,7 @@ final class InstalledAppsModel {
                 if !FileManager.default.fileExists(atPath: app.path) {
                     done.append(app)
                 } else {
-                    failed.append((app.name, outcome.failed.first?.reason ?? "Some files stayed; open it to see which"))
+                    failed.append((app.name, outcome.failed.first?.reason ?? "Some files stayed"))
                 }
             }
             self.forget(Set(done.map(\.id)))
@@ -468,7 +466,7 @@ final class AddonsModel {
             self.addons?.removeAll { result.removed.contains($0.id) }
             AppsReport.finish(done: done.count, noun: ("item", "items"), verb: "moved to the Trash",
                               bytes: done.compactMap(\.bytes).reduce(0, +),
-                              failed: result.failed.map { (names[$0.path] ?? Paths.tilde($0.path), $0.reason) },
+                              failed: result.failed.map { (names[$0.path] ?? Clean.shown(Paths.tilde($0.path)), $0.reason) },
                               moved: result.moved) { AddonsModel.shared.scan() }
         }
     }
@@ -537,7 +535,7 @@ enum AppsReport {
     /// After a footprint map's removal.
     static func finish(_ result: Footprint.RemoveResult, bytes: Int64, afterUndo: (() -> Void)? = nil) {
         finish(done: result.removed.count, noun: ("item", "items"), verb: "moved to the Trash", bytes: bytes,
-               failed: result.failed.map { (Paths.tilde($0.path), $0.reason) }, moved: result.undo, afterUndo: afterUndo)
+               failed: result.failed.map { (Clean.shown(Paths.tilde($0.path)), $0.reason) }, moved: result.undo, afterUndo: afterUndo)
     }
 
     static func finish(done: Int, noun: (String, String), verb: String, bytes: Int64, failed: [(String, String)],

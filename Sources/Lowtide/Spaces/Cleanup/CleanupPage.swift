@@ -1,5 +1,6 @@
 import LowtideKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Cleanup: space a developer can take back. Two views: caches and build
 /// files (package and tool caches, Xcode, project build folders, Docker),
@@ -16,13 +17,35 @@ struct CleanupPage: View {
     }
 
     private var tabs: some View {
-        Segmented($tab, [(.caches, "Caches and build files"), (.downloads, "Downloads & installers")])
+        Segmented($tab, [(.caches, "Caches and build files"), (.downloads, "Downloads")])
     }
 }
 
 private struct CachesView<Tabs: View>: View {
-    enum Scope: String, Hashable { case all, projects, caches, xcode, docker }
-    enum Narrow: Hashable { case any, safe, stale, large }
+    enum Scope: String, CaseIterable {
+        case all, projects, caches, xcode, docker
+        var label: String {
+            switch self {
+            case .all: "Everything"
+            case .projects: "Projects"
+            case .caches: "Caches"
+            case .xcode: "Xcode"
+            case .docker: "Docker"
+            }
+        }
+    }
+
+    enum Narrow: String, CaseIterable {
+        case any, safe, stale, large
+        var label: String {
+            switch self {
+            case .any: "Any"
+            case .safe: "Safe only"
+            case .stale: "Unused projects"
+            case .large: "Over 1 GB"
+            }
+        }
+    }
 
     @Environment(\.palette) private var palette
     var store = CleanupStore.shared
@@ -32,89 +55,71 @@ private struct CachesView<Tabs: View>: View {
     @State private var narrow: Narrow = .any
     @State private var search = ""
     @State private var confirm: ConfirmRequest?
+    /// The hero's own Clean button is on screen: the bar would repeat it.
+    @State private var heroShown = true
 
-    static var groups: [(group: Reclaimable.Group, chip: String, title: String, noun: String)] {
-        [(.projects, "Projects", "Project build folders", "build folder"),
-         (.caches, "Caches", "Package and tool caches", "cache"),
-         (.xcode, "Xcode", "Xcode", "Xcode item")]
+    static var groups: [(group: Reclaimable.Group, title: String, noun: String)] {
+        [(.projects, "Project build folders", "build folder"), (.caches, "Package and tool caches", "cache"), (.xcode, "Xcode", "Xcode item")]
     }
 
-    private func matches(_ item: Reclaimable) -> Bool {
-        let inScope = scope == .all || scope.rawValue == item.group.rawValue
+    private func matches(_ item: Reclaimable, _ needle: String) -> Bool {
+        guard scope == .all || scope.rawValue == item.group.rawValue else { return false }
         let narrowed = switch narrow {
         case .any: true
         case .safe: item.safety == .safe
-        case .stale: item.group != .projects || item.isStale()
+        case .stale: item.group == .projects && item.isStale()
         case .large: (item.bytes ?? 0) >= 1_000_000_000
         }
-        let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let found = needle.isEmpty || "\(item.name) \(item.project ?? "") \(item.path)".lowercased().contains(needle)
-        return inScope && narrowed && found
+        return narrowed && (needle.isEmpty || "\(item.name) \(item.project ?? "") \(item.path)".lowercased().contains(needle))
     }
 
     var body: some View {
-        let all = store.all
-        let visible = all.filter(matches)
+        let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let visible = store.all.filter { matches($0, needle) }
         // Only what's on screen gets cleaned: a filter hides, it doesn't select.
-        let targets = visible.filter { store.checks.has($0.id) }
-        let selectedBytes = targets.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
-        let (title, detail) = heroCopy(selectedBytes: selectedBytes)
+        let targets = visible.filter { store.checks.has($0.id) && $0.bytes != 0 }
+        let bytes = targets.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
+        let ready = !targets.isEmpty && !targets.contains { store.unsized.contains($0.id) }
+        let (title, detail) = headline(selected: bytes)
         PageScaffold {
             PageHero(title, detail: detail, art: "cleanup") {
-                if store.cleaning || store.freed == 0 || !targets.isEmpty {
-                    Button {
-                        confirm = request(targets, bytes: selectedBytes)
-                    } label: {
-                        HStack(spacing: 6) {
-                            if store.cleaning { ProgressView().controlSize(.small) }
-                            Text(store.cleaning ? "Cleaning…" : "Review and clean")
-                        }
+                HStack(spacing: Space.sm) {
+                    if store.cleaning || store.freed == 0 || !targets.isEmpty {
+                        cleanButton(targets, bytes: bytes, ready: ready, size: .large)
                     }
-                    .buttonStyle(.lowtide(.primary, size: .large))
-                    .disabled(targets.isEmpty || store.cleaning)
+                    Button { store.rescan() } label: { Label("Measure again", systemImage: "arrow.clockwise") }
+                        .buttonStyle(.lowtide(.quiet, size: .large))
+                        .disabled(store.scanning || store.cleaning)
                 }
-                Button {
-                    store.rescan()
-                } label: {
-                    Label("Scan again", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.lowtide(.quiet, size: .large))
-                .disabled(store.scanning || store.cleaning)
+                .onScrollVisibilityChange(threshold: 0.5) { heroShown = $0 }
             }
         } content: {
-            Clean.DiskBar(disk: store.disk, reclaim: selectedBytes)
+            DiskStrip(disk: store.disk, parts: Self.groups.map { group in
+                (group.title, targets.filter { $0.group == group.group }.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) })
+            })
             PageToolbar {
                 tabs
             } trailing: {
-                FilterField(text: $search, prompt: "Filter by name or path")
+                if scope != .all { Clean.Chip(scope.label, symbol: "xmark", on: true) { scope = .all } }
+                if narrow != .any { Clean.Chip(narrow.label, symbol: "xmark", on: true) { narrow = .any } }
+                FilterField(text: $search, prompt: "Name or path")
+                IconMenu("line.3.horizontal.decrease", help: "Filter") {
+                    Picker("Show", selection: $scope) { ForEach(Scope.allCases, id: \.self) { Text($0.label).tag($0) } }.pickerStyle(.inline)
+                    Picker("Only", selection: $narrow) { ForEach(Narrow.allCases, id: \.self) { Text($0.label).tag($0) } }.pickerStyle(.inline)
+                }
             }
-            HStack(spacing: Space.sm) {
-                Segmented($scope, [(.all, "Everything")] + Self.groups.map { (Scope(rawValue: $0.group.rawValue)!, $0.chip) } + [(.docker, "Docker")],
-                          counts: Dictionary(uniqueKeysWithValues: Self.groups.map { group in
-                              (Scope(rawValue: group.group.rawValue)!, all.filter { $0.group == group.group }.count)
-                          }))
-                Segmented($narrow, [(.any, "Any"), (.safe, "Safe only"), (.stale, "Unused projects"), (.large, "Over 1 GB")])
-                Spacer(minLength: 0)
-            }
-            groups(all: all, visible: visible)
-            if scope == .all || scope == .docker {
+            groups(visible: visible)
+            if scope == .all || scope == .docker, narrow == .any {
                 DockerPanel(search: search)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            SelectionBar(count: targets.count, noun: "place", status: LowtideFormat.bytes(selectedBytes),
-                         clear: { store.checks.set(targets.map(\.id), on: false) }) {
-                Button { confirm = request(targets, bytes: selectedBytes) } label: {
-                    HStack(spacing: 5) {
-                        if store.cleaning { ProgressView().controlSize(.mini) }
-                        Text("Clean \(LowtideFormat.bytes(selectedBytes))")
-                    }
-                }
-                .buttonStyle(.lowtide(.primary, size: .small))
-                .disabled(store.cleaning)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            let shown = !heroShown && !targets.isEmpty
+            SelectionBar(count: shown ? targets.count : 0, noun: "place", clear: { store.checks.set(targets.map(\.id), on: false) }) {
+                cleanButton(targets, bytes: bytes, ready: ready, size: .small)
             }
-            .frame(maxWidth: 560).padding(.bottom, Space.lg)
-                .animation(Motion.spring, value: targets.isEmpty)
+            .frame(maxWidth: 560).padding(shown ? Space.lg : 0)
+            .animation(Motion.spring, value: shown)
         }
         .confirmation($confirm)
         .task {
@@ -126,162 +131,192 @@ private struct CachesView<Tabs: View>: View {
         }
     }
 
+    private func cleanButton(_ targets: [Reclaimable], bytes: Int64, ready: Bool, size: LowtideButtonStyle.Size) -> some View {
+        Button { confirm = request(targets) } label: {
+            HStack(spacing: 6) {
+                if store.cleaning { ProgressView().controlSize(size == .large ? .small : .mini) }
+                Text(store.cleaning ? "Cleaning" : ready ? "Clean \(LowtideFormat.bytes(bytes))" : targets.isEmpty ? "Clean" : "Measuring")
+                    .contentTransition(.numericText())
+            }
+        }
+        .buttonStyle(.lowtide(.primary, size: size))
+        .disabled(!ready || store.cleaning)
+    }
+
     @ViewBuilder
-    private func groups(all: [Reclaimable], visible: [Reclaimable]) -> some View {
-        if all.isEmpty, store.scanning {
-            ScanningState(title: "Looking through caches and projects").frame(minHeight: 220)
-        } else if visible.isEmpty, !all.isEmpty, scope != .docker {
-            EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease.circle", message: "Try another filter or search.")
-                .frame(minHeight: 200)
+    private func groups(visible: [Reclaimable]) -> some View {
+        if store.all.isEmpty, store.scanning {
+            SkeletonRows(count: 7, rowHeight: 48).card()
+        } else if visible.isEmpty, !store.all.isEmpty, scope != .docker {
+            EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease") {
+                Button("Show everything") {
+                    scope = .all
+                    narrow = .any
+                    search = ""
+                }
+                .buttonStyle(.secondary)
+            }
+            .frame(minHeight: 240)
         } else {
             ForEach(Self.groups.filter { scope == .all || scope.rawValue == $0.group.rawValue }, id: \.group) { group in
                 let items = visible.filter { $0.group == group.group }
-                let scanning = group.group == .projects ? store.scanningProjects : store.scanningCaches
-                if group.group == .projects {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        RootsEditor(store: store, settings: settings)
-                        if items.isEmpty {
-                            Text(scanning ? "Looking for node_modules, target, .next and other build folders…"
-                                 : (settings.roots ?? []).isEmpty ? "Add a folder where your projects live."
-                                 : "No build folders in these folders.")
-                                .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                        } else {
-                            GroupPane(title: group.title, items: items, scanning: scanning, store: store)
-                        }
+                let projects = group.group == .projects
+                if projects ? narrow != .large || !items.isEmpty : !items.isEmpty {
+                    PlaceGroup(title: group.title, items: items, scanning: projects ? store.scanningProjects : store.scanningCaches,
+                               store: store, clean: { confirm = request([$0]) }) {
+                        if projects { ProjectFolders(store: store, settings: settings) }
                     }
-                } else if !items.isEmpty {
-                    GroupPane(title: group.title, items: items, scanning: scanning, store: store)
                 }
             }
         }
     }
 
-    private func request(_ targets: [Reclaimable], bytes: Int64) -> ConfirmRequest {
+    private func request(_ targets: [Reclaimable]) -> ConfirmRequest {
+        let bytes = targets.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
         let counts = Self.groups.compactMap { group -> String? in
             let n = targets.filter { $0.group == group.group }.count
             return n > 0 ? LowtideFormat.count(n, group.noun) : nil
         }
-        let review = targets.contains { $0.safety == .review }
+        let review = targets.filter { $0.safety == .review }
+        let name = targets.count == 1 ? targets[0].project.map { "\(Clean.shown($0, "this project"))’s \(targets[0].name)" } ?? targets[0].name
+            : LowtideFormat.count(targets.count, "place")
         return ConfirmRequest(
-            title: "Clean \(LowtideFormat.count(targets.count, "place"))?",
-            message: "\(counts.formatted(.list(type: .and))), \(LowtideFormat.bytes(bytes)). Build folders and Xcode data move to the Trash; Homebrew, npm, pnpm, Go, uv and simulators are cleaned by their own tools. Projects reinstall their dependencies on the next install or build."
-                + (review ? " Some are marked Review first: check them." : ""),
+            title: "Clean \(name)?",
+            message: (targets.count == 1 ? "\(targets[0].action)." : "\(counts.formatted(.list(type: .and))). Tools download or build it again when they need it.")
+                + (review.isEmpty || targets.count == 1 ? "" : " Look twice at \(appsNames(review.map(\.name)))."),
             confirm: "Clean \(LowtideFormat.bytes(bytes))", destructive: false) {
                 store.clean(targets.map(\.id))
             }
     }
 
     /// The hero's sentence and detail, from what the scans and cleans did.
-    private func heroCopy(selectedBytes: Int64) -> (String, String) {
+    private func headline(selected: Int64) -> (String, String?) {
         let waiting = store.waiting
-        let found = waiting.count
         let total = waiting.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
-        let freed = store.freed
-        if store.cleaning {
-            return ("Cleaning… \(LowtideFormat.bytes(freed)) freed so far", "One place at a time. You can keep working.")
+        if store.cleaning { return ("\(LowtideFormat.bytes(store.freed)) freed so far", "You can keep working") }
+        if store.freed > 0, selected == 0 { return ("\(LowtideFormat.bytes(store.freed)) freed", total > 0 ? "\(LowtideFormat.bytes(total)) more if you need it" : nil) }
+        if store.counting || (waiting.isEmpty && !store.scannedCaches) {
+            let left = waiting.filter { store.unsized.contains($0.id) }.count
+            return (total > 0 ? "\(LowtideFormat.bytes(total)) so far" : "Measuring",
+                    waiting.isEmpty ? "Looking through caches and projects" : "\(waiting.count - left) of \(LowtideFormat.count(waiting.count, "place")) measured")
         }
-        if freed > 0, selectedBytes == 0 {
-            return ("\(LowtideFormat.bytes(freed)) freed", "Build folders went to the Trash; caches were cleared by their own tools.")
-        }
-        if found == 0 {
-            return store.scanning || !store.scannedCaches
-                ? ("Looking for space you can free", "Checking caches, build folders, Xcode and Docker.")
-                : ("Nothing to clean right now", "No caches or build folders worth removing were found.")
-        }
-        // Sizes arrive after the places do: never headline "0 B" mid-scan.
-        if store.safeBytes == 0 {
-            return store.scanning
-                ? ("Measuring what you can free", "\(LowtideFormat.count(found, "place")) found so far. Sizes come in as each one is measured.")
-                : ("Nothing safe to remove on its own", "\(LowtideFormat.count(found, "place")) found; each needs a look before it goes.")
-        }
+        if total == 0 { return ("Nothing to clean", "No caches or build folders worth removing") }
+        if store.safeBytes == 0 { return ("\(LowtideFormat.bytes(total)) to look through", "\(LowtideFormat.count(waiting.count, "place")), none cleared for you") }
         return ("\(LowtideFormat.bytes(store.safeBytes)) you can safely remove",
-                "\(LowtideFormat.bytes(total)) found in \(LowtideFormat.count(found, "place"))\(store.scanning ? ", still measuring" : ""). Everything here comes back when a tool needs it.")
+                "\(LowtideFormat.bytes(total)) in \(LowtideFormat.count(waiting.count, "place")). Tools bring it back when they need it")
     }
 }
 
-extension Clean {
-/// The disk, with what the selection would give back on it.
-struct DiskBar: View {
+/// The disk, and what cleaning gives back: what's ticked lights up at the
+/// edge of the used part, and the free number after it follows.
+private struct DiskStrip: View {
     @Environment(\.palette) private var palette
+    @Environment(\.spaceHue) private var hue
     let disk: (available: Int64, total: Int64)?
-    let reclaim: Int64
+    /// What's ticked, by group.
+    let parts: [(name: String, bytes: Int64)]
 
     var body: some View {
         if let disk, disk.total > 0 {
             let used = disk.total - disk.available
-            let back = min(reclaim, used)
+            let back = min(parts.reduce(0) { $0 + $1.bytes }, used)
             let low = Double(disk.available) / Double(disk.total) < 0.1
             VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("\(Text("\(LowtideFormat.bytes(disk.available)) free").foregroundStyle((low ? palette.warn : palette.ink).color))\(Text(" of \(LowtideFormat.bytes(disk.total))").foregroundStyle(palette.ink3.color))")
-                        .font(.ui(.sm))
-                    Spacer()
-                    if back > 0 {
-                        Text("\(LowtideFormat.bytes(disk.available + back)) free after cleaning")
-                            .font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                            .contentTransition(.numericText())
-                    }
-                }
-                .monospacedDigit()
                 GeometryReader { geo in
-                    let width = geo.size.width
-                    let usedWidth = width * CGFloat(Double(used - back) / Double(disk.total))
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(palette.fill.color)
-                        Rectangle().fill(palette.ink4.color).frame(width: usedWidth)
-                        Rectangle().fill(palette.brand.color)
-                            .frame(width: width * CGFloat(Double(back) / Double(disk.total)))
-                            .offset(x: usedWidth)
+                    let unit = geo.size.width / Double(disk.total)
+                    HStack(spacing: 2) {
+                        Rectangle().fill(palette.ink4.opacity(0.55).color).frame(width: max(0, Double(used - back) * unit))
+                        ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                            if part.bytes > 0 {
+                                Rectangle().fill(tone(index).color)
+                                    .overlay { LinearGradient(colors: [palette.edgeTop.opacity(0.22).color, .clear], startPoint: .top, endPoint: .bottom) }
+                                    .frame(width: max(3, Double(part.bytes) * unit))
+                            }
+                        }
+                        Rectangle().fill(palette.fill.color)
                     }
-                    .clipShape(Capsule())
+                    .clipShape(.rect(cornerRadius: Radius.md, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.edge) }
                     .animation(Motion.slow, value: back)
                 }
-                .frame(height: 8)
+                .frame(height: 26)
                 .accessibilityElement()
-                .accessibilityLabel("Disk usage")
+                .accessibilityLabel("Disk")
                 .accessibilityValue("\(LowtideFormat.bytes(disk.available)) free of \(LowtideFormat.bytes(disk.total))")
+                HStack(spacing: Space.lg) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                        if part.bytes > 0 {
+                            HStack(spacing: 6) {
+                                Circle().fill(tone(index).color).frame(width: 7, height: 7)
+                                Text(part.name).foregroundStyle(palette.ink3.color)
+                                Text(LowtideFormat.bytes(part.bytes)).foregroundStyle(palette.ink2.color).contentTransition(.numericText())
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        Text("\(LowtideFormat.bytes(disk.available)) free").foregroundStyle((low ? palette.warn : palette.ink2).color)
+                        if back > 0 {
+                            Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(palette.ink4.color).accessibilityLabel("then")
+                            Text(LowtideFormat.bytes(disk.available + back)).foregroundStyle(palette.ink.color).contentTransition(.numericText())
+                        }
+                    }
+                }
+                .font(.ui(.xs)).monospacedDigit().lineLimit(1)
             }
         } else {
-            Color.clear.frame(height: 34)
+            Color.clear.frame(height: 50)
         }
     }
+
+    private func tone(_ index: Int) -> ColorValue { palette.place(hue + [0, 28, 56][min(index, 2)]).opacity([0.95, 0.75, 0.6][min(index, 2)]) }
 }
 
-}
-
-/// One group of places: a select-all line, then its rows.
-private struct GroupPane: View {
+/// One group of places: its box, name and size, then its rows.
+private struct PlaceGroup<Extra: View>: View {
     @Environment(\.palette) private var palette
     let title: String
     let items: [Reclaimable]
     let scanning: Bool
     @Bindable var store: CleanupStore
+    let clean: (Reclaimable) -> Void
+    @ViewBuilder let extra: Extra
+    @State private var limit = 40
 
     var body: some View {
         let ids = items.filter { $0.bytes != 0 }.map(\.id)
-        let on = ids.filter(store.checks.has).count
-        Pane(title) {
-            HStack(spacing: 6) {
+        let on = ids.count(where: store.checks.has)
+        let biggest = items.first?.bytes ?? 0
+        LazyVStack(spacing: 0) {
+            HStack(spacing: Space.md) {
+                Checkbox(store.checks.state(of: ids), label: "Select all in \(title)", enabled: !ids.isEmpty) {
+                    store.checks.set(ids, on: store.checks.state(of: ids) != .on)
+                }
+                Text(title).font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
+                if !ids.isEmpty {
+                    Text(on > 0 ? "\(on) of \(ids.count)" : "\(ids.count)").font(.ui(.xs)).foregroundStyle(palette.ink3.color).contentTransition(.numericText())
+                }
+                Spacer(minLength: Space.sm)
                 if scanning { ProgressView().controlSize(.mini) }
                 Text(LowtideFormat.bytes(items.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }))
-                    .font(.mono(.xs)).foregroundStyle(palette.ink3.color).contentTransition(.numericText())
+                    .font(.mono(.xs)).foregroundStyle(palette.ink2.color).contentTransition(.numericText())
             }
-        } content: {
-            VStack(spacing: 0) {
-                if !ids.isEmpty {
-                    Clean.SelectAll(state: store.checks.state(of: ids),
-                                    text: on > 0 ? "\(on) of \(LowtideFormat.count(ids.count, "place")) selected" : "Select all \(LowtideFormat.count(ids.count, "place"))",
-                                    onChange: { store.checks.set(ids, on: $0) })
-                        .hairline(.top)
+            .monospacedDigit()
+            .padding(.leading, Space.sm).padding(.trailing, Space.lg)
+            .frame(height: 44)
+            extra
+            ForEach(items.prefix(limit)) { item in
+                Hairline(inset: 42)
+                PlaceRow(item: item, state: store.state(item.id), checked: store.checks.has(item.id), biggest: biggest, clean: { clean(item) }) {
+                    store.checks.toggle(item.id, in: ids)
                 }
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    PlaceRow(item: item, state: store.state(item.id), checked: store.checks.has(item.id)) {
-                        store.checks.toggle(item.id, in: ids)
-                    }
-                    if index < items.count - 1 { Hairline(inset: 42) }
-                }
+            }
+            if items.count > limit {
+                Hairline(inset: 42)
+                Button("Show \(items.count - limit) smaller") { limit = .max }.buttonStyle(.lowtide(.quiet, size: .small)).padding(Space.sm)
             }
         }
+        .card()
     }
 }
 
@@ -290,105 +325,112 @@ private struct PlaceRow: View {
     let item: Reclaimable
     let state: CleanupStore.ItemState
     let checked: Bool
+    let biggest: Int64
+    let clean: () -> Void
     let onCheck: () -> Void
 
+    private var cleaned: Bool { if case .cleaned = state { true } else { false } }
+
     var body: some View {
-        let busy = state == .cleaning || { if case .cleaned = state { true } else { false } }()
-        Clean.CheckRow(checked: checked, disabled: busy || item.bytes == 0, label: "Select \(item.project ?? item.name)",
-                       help: item.action, onCheck: onCheck) {
+        Clean.CheckRow(checked: checked, disabled: state == .cleaning || cleaned || item.bytes == 0,
+                       label: "Select \(item.project.map { Clean.shown($0, "project") } ?? item.name)", onCheck: onCheck) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Space.sm) {
-                    Group {
-                        if let project = item.project {
-                            Text("\(Text(project).foregroundStyle(palette.ink.color))\(Text(" · \(item.name)").foregroundStyle(palette.ink3.color))")
-                        } else {
-                            Text(item.name).foregroundStyle(palette.ink.color)
-                        }
+                    if let project = item.project {
+                        Text(project).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).privacyBlur()
+                        Text(item.name).font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    } else {
+                        Text(item.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
                     }
-                    .font(.ui(.sm, .medium)).lineLimit(1)
-                    if item.safety == .review { Badge("Review first", tone: .warn) }
+                    if item.safety == .review { Badge("Review", tone: .warn) }
                 }
-                if item.project != nil {
-                    Text(Clean.tilde(item.path)).font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                .lineLimit(1)
+                if case .failed(let error) = state {
+                    Text(error.masked).font(.ui(.xs)).foregroundStyle(palette.bad.color).lineLimit(2).textSelection(.enabled)
+                } else if item.project != nil {
+                    Text(Clean.tilde(item.path)).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                 } else {
                     Text(item.description).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
-                }
-                if case .failed(let error) = state {
-                    Text(error).font(.ui(.xs)).foregroundStyle(palette.bad.color).lineLimit(2).textSelection(.enabled)
                 }
             }
             .padding(.vertical, 6)
             Spacer(minLength: Space.sm)
             if let last = item.lastActive {
-                Text(Clean.relative(last, "Used")).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    .frame(width: 128, alignment: .trailing)
+                Text(Clean.relative(last, "Used")).font(.ui(.xs)).foregroundStyle((item.isStale() ? palette.ink2 : palette.ink4).color).lineLimit(1)
+                    .frame(width: 118, alignment: .trailing)
             }
-            size.frame(width: 112, alignment: .trailing)
+            Clean.Share(cleaned ? 0 : item.bytes, of: biggest, quiet: !checked).frame(width: 84)
+            size.frame(width: 92, alignment: .trailing)
         } menu: {
-            PathMenu(item.path)
+            Button("Clean This…", action: clean).disabled(state == .cleaning || cleaned || (item.bytes ?? 0) == 0)
+            Divider()
+            PathMenu(item.path, onTrash: nil) {
+                Button("Open in Space Lens") { LensStore.shared.show(item.path) }
+            }
         }
-        .opacity({ if case .cleaned = state { 0.6 } else { 1 } }())
+        .help(Clean.hint(item.action))
+        .opacity(cleaned ? 0.55 : 1)
     }
 
     @ViewBuilder private var size: some View {
         switch state {
-        case .cleaning:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Cleaning").font(.ui(.xs)).foregroundStyle(palette.ink2.color)
-            }
+        case .cleaning: ProgressView().controlSize(.mini)
         case .cleaned(let bytes):
-            Text("Freed \(Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)))").font(.ui(.xs)).foregroundStyle(palette.ok.color)
-        case .failed(let error):
-            Text("Failed").font(.ui(.xs)).foregroundStyle(palette.bad.color).help(error)
-        case .idle:
-            Clean.SizeLabel(bytes: item.bytes, strong: true, measuring: item.bytes == nil)
+            Label(LowtideFormat.bytes(bytes), systemImage: "checkmark").font(.mono(.xs)).foregroundStyle(palette.ok.color).accessibilityLabel("Freed \(LowtideFormat.bytes(bytes))")
+        case .failed: Text("Failed").font(.ui(.xs)).foregroundStyle(palette.bad.color)
+        case .idle: Clean.SizeLabel(bytes: item.bytes, strong: checked, measuring: item.bytes == nil)
         }
     }
 }
 
-/// The folders searched for build output, as removable chips.
-private struct RootsEditor: View {
+/// The folders searched for build output: chips to remove, and one to add
+/// (picked, or dropped from Finder).
+private struct ProjectFolders: View {
     @Environment(\.palette) private var palette
     let store: CleanupStore
     let settings: CleanupSettings
-    @State private var draft = ""
+    @State private var targeted = false
 
     var body: some View {
+        let roots = settings.roots ?? []
         FlowLayout(spacing: 6) {
-            Text("Looking in").font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.trailing, 2)
-            ForEach(settings.roots ?? [], id: \.self) { root in
-                HStack(spacing: 2) {
-                    Text(Clean.tilde(root)).font(.mono(.xxs)).foregroundStyle(palette.ink2.color)
-                    Button { store.removeRoot(root) } label: {
-                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain).foregroundStyle(palette.ink4.color)
-                    .help("Stop looking in \(Clean.tilde(root))")
-                }
-                .padding(.leading, 8).padding(.trailing, 2)
-                .frame(height: 22)
-                .background(palette.fill.color, in: .rect(cornerRadius: Radius.sm))
+            ForEach(roots, id: \.self) { root in Folder(path: root) { store.removeRoot(root) } }
+            Clean.Chip(roots.isEmpty ? "Add a project folder" : "Add", symbol: "plus", on: targeted) {
+                if let path = CleanupSettings.chooseFolder(prompt: "Look Here") { store.addRoot(path) }
             }
-            HStack(spacing: 4) {
-                Button {
-                    if let path = CleanupSettings.chooseFolder(prompt: "Look Here") { store.addRoot(path) }
-                } label: {
-                    Image(systemName: "folder.badge.plus").font(.system(size: 11))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Under the group's name, past its checkbox.
+        .padding(.leading, 42).padding(.trailing, Space.lg).padding(.bottom, Space.md)
+        .dropDestination(for: URL.self) { urls, _ in
+            let folders = urls.map(\.path).filter(CleanupFS.isFolder)
+            folders.forEach(store.addRoot)
+            return !folders.isEmpty
+        } isTargeted: { targeted = $0 }
+    }
+
+    private struct Folder: View {
+        @Environment(\.palette) private var palette
+        @State private var hovering = false
+        let path: String
+        let remove: () -> Void
+
+        var body: some View {
+            HStack(spacing: 5) {
+                Image(systemName: "folder").font(.system(size: 9, weight: .medium)).foregroundStyle(palette.ink4.color)
+                Text(Clean.tilde(path)).font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle).privacyBlur()
+                Button(action: remove) {
+                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle((hovering ? palette.ink2 : palette.ink4).color)
+                        .frame(width: 18, height: 24).contentShape(.rect)
                 }
-                .buttonStyle(.plain).foregroundStyle(palette.ink3.color)
-                .help("Choose a folder to look in")
-                TextField("Add a folder path", text: $draft)
-                    .textFieldStyle(.plain).font(.mono(.xxs)).frame(width: 180)
-                    .onSubmit {
-                        store.addRoot((draft as NSString).expandingTildeInPath)
-                        draft = ""
-                    }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop looking in \(Clean.shown(CleanupFS.name(path), "this folder"))")
             }
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(palette.line.color, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+            .padding(.leading, 11).padding(.trailing, 5)
+            .frame(height: 24)
+            .background((hovering ? palette.selected : palette.fill).color, in: .capsule)
+            .onHover { hovering = $0 }
+            .contextMenu { PathMenu(path) }
         }
     }
 }

@@ -2,59 +2,55 @@ import LowtideKit
 import SwiftUI
 
 /// Mac apps and command-line tools with newer versions: one Updates page,
-/// two views. Apps are grouped by where the update comes from; each row
+/// two views. Apps are grouped by what it takes to update them; each row
 /// opens to what's new and how it installs.
 struct UpdatesPage: View {
     @Environment(\.palette) private var palette
     @Bindable private var model = AppUpdatesModel.shared
     @State private var search = ""
-    @State private var group: Group = .all
+    @State private var source: Source = .all
     @State private var openID: String?
     @State private var checks = Checks<String>()
 
-    enum Group: String, CaseIterable {
-        case all, developer, homebrew, appStore, skipped
+    /// What an update needs from the person.
+    enum Step: CaseIterable {
+        case ready, store, developer, skipped
 
         var label: String {
             switch self {
-            case .all: "All"
+            case .ready: "Ready to install"
+            case .store: "In the App Store"
             case .developer: "From the developer"
-            case .homebrew: "Homebrew"
-            case .appStore: "App Store"
             case .skipped: "Skipped"
             }
         }
+    }
 
-        var short: String {
+    enum Source: String, CaseIterable {
+        case all = "Every Source", developer = "Developers", homebrew = "Homebrew", appStore = "App Store"
+
+        func has(_ method: AppUpdate.Method) -> Bool {
             switch self {
-            case .developer: "Developer"
-            default: label
+            case .all: true
+            case .appStore: method == .appStore
+            case .homebrew: method == .cask || method == .homebrew
+            case .developer: [.electron, .sparkle, .vendor].contains(method)
             }
         }
-
-        static func of(_ method: AppUpdate.Method) -> Group {
-            switch method {
-            case .appStore: .appStore
-            case .cask, .homebrew: .homebrew
-            case .electron, .sparkle, .vendor: .developer
-            }
-        }
-
-        static let order: [Group] = [.developer, .homebrew, .appStore, .skipped]
     }
 
     var body: some View {
+        let ready = model.pending.filter { step($0) == .ready && model.progress[$0.id]?.busy != true }
         VStack(spacing: 0) {
             PageHeader("Updates", description: description) {
                 Segmented($model.view, [(.apps, "Apps"), (.tools, "Command-line tools")],
                           counts: [.apps: model.pending.count, .tools: model.toolUpdates])
             } action: {
                 if model.view == .apps {
-                    IconButton("arrow.clockwise", help: model.checking ? "Checking…" : "Check for updates again") { model.check(force: true) }
+                    IconButton("arrow.clockwise", help: model.checking ? "Checking" : "Check again") { model.check(force: true) }
                         .disabled(model.checking)
-                    let updatable = updatable(visible)
-                    if !updatable.isEmpty {
-                        Button("Update all") { model.install(updatable) }.buttonStyle(.primary)
+                    if !ready.isEmpty {
+                        Button(ready.count == 1 ? "Update \(ready[0].name)" : "Update \(ready.count) apps") { model.install(ready) }.buttonStyle(.primary)
                     }
                 }
             }
@@ -73,81 +69,58 @@ struct UpdatesPage: View {
         .onAppear { if model.scan == nil { model.check(force: false) } }
     }
 
+    /// The sidebar's number, taken apart: apps and tools.
     private var description: String? {
-        guard model.view == .apps, let scan = model.scan else { return nil }
-        return "\(LowtideFormat.count(model.pending.count, "update")) · \(scan.checked) of \(scan.apps) apps checked \(LowtideFormat.ago(scan.checkedAt))"
+        guard let scan = model.scan else { return nil }
+        let parts = [model.pending.isEmpty ? nil : LowtideFormat.count(model.pending.count, "app"),
+                     model.toolUpdates > 0 ? LowtideFormat.count(model.toolUpdates, "tool") : nil].compactMap(\.self)
+        let what = parts.isEmpty ? "Everything is up to date" : "\(parts.joined(separator: " and ")) to update"
+        return "\(what) · \(model.checking ? "checking" : "checked \(LowtideFormat.ago(scan.checkedAt))")"
     }
 
-    private func groupOf(_ update: AppUpdate) -> Group { model.isSkipped(update) ? .skipped : Group.of(update.method) }
+    private func step(_ update: AppUpdate) -> Step {
+        if model.isSkipped(update) { return .skipped }
+        if update.method == .appStore { return .store }
+        return update.installsHere(homebrew: model.homebrew) ? .ready : .developer
+    }
 
     private var visible: [AppUpdate] {
         let needle = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let pool = group == .skipped ? model.skippedList : model.pending
-        return pool
-            .filter { group == .all || groupOf($0) == group }
-            .filter { needle.isEmpty || $0.name.lowercased().contains(needle) }
-            .sorted { (Group.order.firstIndex(of: groupOf($0)) ?? 0) < (Group.order.firstIndex(of: groupOf($1)) ?? 0) }
+        return model.all.filter { source.has($0.method) && (needle.isEmpty || $0.name.lowercased().contains(needle)) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    /// Skipped versions stay skipped, a catalog cask needs Homebrew, and a
-    /// developer's page is opened by hand.
-    private func updatable(_ list: [AppUpdate]) -> [AppUpdate] {
-        list.filter { !model.isSkipped($0) && $0.installsHere(homebrew: model.homebrew) && model.progress[$0.id]?.busy != true }
-    }
-
-    private func count(_ group: Group) -> Int {
-        group == .skipped ? model.skippedList.count : model.pending.filter { Group.of($0.method) == group }.count
-    }
-
-    @ViewBuilder private var apps: some View {
+    private var apps: some View {
         let visible = visible
-        VStack(spacing: 0) {
-            if model.scan != nil, !model.all.isEmpty {
-                PageToolbar {
-                    // A source with nothing waiting is noise, unless it's the one open.
-                    Segmented($group, [(Group.all, "All")] + Group.order.filter { count($0) > 0 || $0 == group }.map { ($0, $0.short) },
-                              counts: Dictionary(uniqueKeysWithValues: ([Group.all] + Group.order).map { ($0, $0 == .all ? model.pending.count : count($0)) }))
-                } trailing: {
-                    FilterField(text: $search, prompt: "Search updates")
-                    if visible.count > 1 {
-                        HStack(spacing: 6) {
-                            Checkbox(checks.state(of: visible.map(\.id)), label: "Select all") {
-                                checks.set(visible.map(\.id), on: checks.state(of: visible.map(\.id)) != .on)
-                            }
-                            Text("Select all").font(.ui(.xs)).foregroundStyle(palette.ink2.color)
-                        }
-                    }
-                }
+        let selected = visible.filter { checks.has($0.id) }
+        let installable = selected.filter { step($0) == .ready }
+        return ScrollView {
+            content(visible)
                 .padding(.horizontal, Space.page + 4)
-                .padding(.vertical, Space.sm)
-                .hairline(.bottom)
-            }
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    content(visible)
-                        .padding(.horizontal, Space.page + 4)
-                        .padding(.top, Space.xl)
-                        .padding(.bottom, checks.isEmpty ? Space.page : 72)
-                        .frame(maxWidth: 1180)
-                        .frame(maxWidth: .infinity)
+                .padding(.top, Space.xs)
+                .padding(.bottom, Space.page)
+                .frame(maxWidth: 1180)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SelectionBar(count: selected.count, noun: "app", clear: { checks.clear() }) {
+                Button("Skip") {
+                    for update in selected where !model.isSkipped(update) { model.toggleSkip(update) }
+                    checks.clear()
                 }
-                .scrollContentBackground(.hidden)
-                if !checks.isEmpty {
-                    let selected = model.all.filter { checks.has($0.id) }
-                    SelectionBar(count: checks.count, noun: "update", clear: { checks.clear() }) {
-                        Button("Update") {
-                            model.install(selected)
-                            checks.clear()
-                        }
-                        .buttonStyle(.lowtide(.primary, size: .small))
-                    }
-                    .frame(maxWidth: 560)
-                    .padding(Space.sm)
+                .buttonStyle(.lowtide(.secondary, size: .small))
+                Button(installable.count == selected.count ? "Update" : "Update \(installable.count)") {
+                    model.install(installable)
+                    checks.clear()
                 }
+                .buttonStyle(.lowtide(.primary, size: .small)).disabled(installable.isEmpty)
             }
-            .animation(Motion.base, value: checks.isEmpty)
+            .frame(maxWidth: 560).padding(selected.isEmpty ? 0 : Space.lg)
+            .animation(Motion.spring, value: selected.isEmpty)
         }
         .onChange(of: model.all.map(\.id)) { _, ids in checks.keep(Set(ids)) }
+        .onExitCommand { if openID != nil { withAnimation(Motion.base) { openID = nil } } else { checks.clear() } }
     }
 
     @ViewBuilder
@@ -156,43 +129,60 @@ struct UpdatesPage: View {
             if let error = model.error {
                 ErrorState(message: error) { model.check(force: true) }.frame(minHeight: 360)
             } else {
-                ScanningState(title: "Checking your apps with the App Store, their developers and Homebrew").frame(minHeight: 360)
+                SkeletonRows(count: 6, rowHeight: 54).card()
             }
-        } else if visible.isEmpty {
-            if !search.isEmpty || group != .all {
-                EmptyState("No matching updates", symbol: "magnifyingglass", message: "Try another name, or show every source.").frame(minHeight: 360)
-            } else if let scan = model.scan {
-                VStack(spacing: Space.md) {
-                    HeroArt("apps", size: 80)
-                    Text("Everything is up to date").font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
-                    Text("Checked \(scan.checked) of \(scan.apps) apps with the App Store, their developers and Homebrew \(LowtideFormat.ago(scan.checkedAt)).")
-                        .font(.ui(.sm)).foregroundStyle(palette.ink3.color).multilineTextAlignment(.center).frame(maxWidth: 380)
-                    Button(model.checking ? "Checking…" : "Check again") { model.check(force: true) }
-                        .buttonStyle(.secondary).disabled(model.checking).padding(.top, Space.xs)
-                }
-                .frame(maxWidth: .infinity, minHeight: 360)
+        } else if model.all.isEmpty {
+            EmptyState("Everything is up to date", art: "apps", message: model.toolUpdates > 0 ? "\(LowtideFormat.count(model.toolUpdates, "tool")) can be updated." : nil) {
+                if model.toolUpdates > 0 { Button("Show tools") { model.view = .tools }.buttonStyle(.secondary) }
             }
+            .frame(minHeight: 380)
         } else {
-            VStack(spacing: Space.xl) {
-                ForEach(Group.order, id: \.self) { source in
-                    let list = visible.filter { groupOf($0) == source }
-                    if !list.isEmpty {
-                        Pane(source.label) {
-                            Text("\(list.count)").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                        } content: {
-                            VStack(spacing: 0) {
-                                ForEach(list) { update in
-                                    UpdateRow(update: update, checked: checks.has(update.id), open: openID == update.id,
-                                              targets: checks.targets(update.id).compactMap { id in model.all.first { $0.id == id } },
-                                              onCheck: { checks.toggle(update.id, in: visible.map(\.id)) },
-                                              onToggle: { withAnimation(Motion.base) { openID = openID == update.id ? nil : update.id } })
-                                }
-                            }
+            LazyVStack(alignment: .leading, spacing: Space.xl) {
+                if model.all.count > 6 {
+                    PageToolbar {
+                        FilterField(text: $search, prompt: "Search updates")
+                    } trailing: {
+                        if source != .all { Clean.Chip(source.rawValue, symbol: "xmark", on: true) { source = .all } }
+                        IconMenu("line.3.horizontal.decrease", help: "Filter") {
+                            Picker("Source", selection: $source) { ForEach(Source.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline)
                         }
                     }
                 }
+                if visible.isEmpty { EmptyState("Nothing matches", symbol: "magnifyingglass").frame(minHeight: 300) }
+                ForEach(Step.allCases, id: \.self) { step in
+                    let list = visible.filter { self.step($0) == step }
+                    if !list.isEmpty { section(step, list, order: visible.map(\.id)) }
+                }
             }
         }
+    }
+
+    private func section(_ step: Step, _ list: [AppUpdate], order: [String]) -> some View {
+        let ids = list.map(\.id)
+        return VStack(spacing: 0) {
+            HStack(spacing: Space.md) {
+                Checkbox(checks.state(of: ids), label: "Select all: \(step.label)") { checks.set(ids, on: checks.state(of: ids) != .on) }
+                Text(step.label).font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
+                Text("\(list.count)").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                Spacer()
+                if step == .store {
+                    Button("Open App Store") { NSWorkspace.shared.open(URL(string: "macappstore://showUpdatesPage")!) }
+                        .buttonStyle(.lowtide(.secondary, size: .small))
+                } else if step == .ready {
+                    let size = list.compactMap(\.size).reduce(0, +)
+                    if size > 0 { Text(LowtideFormat.bytes(size)).font(.mono(.xs)).foregroundStyle(palette.ink3.color) }
+                }
+            }
+            .padding(.horizontal, Space.lg).frame(height: 46)
+            ForEach(list) { update in
+                UpdateRow(update: update, checked: checks.has(update.id), open: openID == update.id,
+                          targets: checks.targets(update.id).compactMap { id in model.all.first { $0.id == id } },
+                          onCheck: { checks.toggle(update.id, in: order) },
+                          onToggle: { withAnimation(Motion.base) { openID = openID == update.id ? nil : update.id } })
+            }
+        }
+        .card()
+        .opacity(step == .skipped ? 0.75 : 1)
     }
 }
 
@@ -228,7 +218,14 @@ private struct UpdateRow: View {
                 AppsIcon(path: update.id, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(update.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    if let progress { ProgressLine(progress: progress) } else { AppsVersionStep(from: update.installed, to: update.available) }
+                    if let progress, progress.stage != .opened {
+                        ProgressLine(progress: progress)
+                    } else {
+                        HStack(spacing: Space.sm) {
+                            AppsVersionStep(from: update.installed, to: update.available)
+                            Text(update.method.label).font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1)
+                        }
+                    }
                 }
                 Spacer(minLength: Space.sm)
                 Text(update.size.map(LowtideFormat.bytes) ?? "").font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
@@ -244,7 +241,8 @@ private struct UpdateRow: View {
             .onTapGesture(perform: onToggle)
             .onHover { hovering = $0 }
             .contextMenu {
-                Button(targets.count > 1 ? "Update \(targets.count) Apps" : "Update") { model.install(targets) }
+                let ready = targets.filter { !model.isSkipped($0) && ($0.installsHere(homebrew: model.homebrew) || targets.count == 1) }
+                Button(ready.count > 1 ? "Update \(ready.count) Apps" : "Update") { model.install(ready) }.disabled(ready.isEmpty)
                 Button(model.isSkipped(update) ? "Don’t Skip" : "Skip This Version") { model.toggleSkip(update) }
                 Divider()
                 PathMenu(update.id)
@@ -253,23 +251,19 @@ private struct UpdateRow: View {
         }
     }
 
-    /// The row's own action: update here, or hand off where it can't be.
+    /// The row's own action: update here, or go where it can be.
     @ViewBuilder private func action(_ progress: AppUpdatesModel.Progress?) -> some View {
-        if progress?.stage == .done {
+        if progress?.busy == true || progress?.stage == .done {
             EmptyView()
-        } else if !update.installsHere(homebrew: model.homebrew) {
-            Button {
-                if let page = update.homepage.flatMap(URL.init(string:)) { NSWorkspace.shared.open(page) }
-            } label: {
-                Label(update.method == .vendor ? "Download" : "Website", systemImage: "arrow.up.right")
+        } else if model.isSkipped(update) {
+            Button("Don’t skip") { model.toggleSkip(update) }.buttonStyle(.lowtide(.quiet, size: .small))
+        } else {
+            let here = update.installsHere(homebrew: model.homebrew)
+            Button(update.method == .appStore ? "Open" : !here ? (update.homepage == nil ? "Open app" : "Website") : progress?.stage == .failed ? "Try again" : "Update") {
+                model.install([update])
             }
             .buttonStyle(.lowtide(.secondary, size: .small))
-            .help(update.method == .vendor ? "This developer publishes updates on their website" : "Homebrew isn’t installed")
-            .disabled(update.homepage == nil)
-        } else {
-            Button(update.method == .appStore ? "App Store" : "Update") { model.install([update]) }
-                .buttonStyle(.lowtide(.secondary, size: .small))
-                .disabled(progress?.busy == true || model.isSkipped(update))
+            .help(here || update.homepage != nil ? "" : "It updates itself")
         }
     }
 }
@@ -314,7 +308,7 @@ private struct UpdateDetail: View {
                     }
                     .frame(maxHeight: 190)
                 } else {
-                    Text("The developer didn’t publish notes with this release.").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    Text("No release notes").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                 }
                 if let link = (update.notesURL ?? update.homepage).flatMap(URL.init(string:)) {
                     Button { NSWorkspace.shared.open(link) } label: {
@@ -323,10 +317,10 @@ private struct UpdateDetail: View {
                     .buttonStyle(.plain).font(.ui(.xs)).foregroundStyle(palette.brand.color)
                 }
                 if let error = progress?.error {
-                    Text(error).font(.ui(.xs)).foregroundStyle(palette.bad.color).textSelection(.enabled)
+                    Text(error.masked).font(.ui(.xs)).foregroundStyle(palette.bad.color).textSelection(.enabled)
                 }
                 if let line = progress?.line {
-                    Text(line).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                    Text(line.masked).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,12 +360,20 @@ private struct UpdateDetail: View {
     /// The release date in the person's style, or as the feed wrote it.
     private var released: String? {
         guard let text = update.released else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let rss = DateFormatter()
-        rss.locale = Locale(identifier: "en_US_POSIX")
-        rss.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-        let date = iso.date(from: text) ?? ISO8601DateFormatter().date(from: text) ?? rss.date(from: text)
+        let date = Self.precise.date(from: text) ?? Self.plain.date(from: text) ?? Self.rss.date(from: text)
         return date?.formatted(date: .abbreviated, time: .omitted) ?? text
     }
+
+    private static let plain = ISO8601DateFormatter()
+    private static let precise: ISO8601DateFormatter = {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format
+    }()
+    private static let rss: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        return format
+    }()
 }

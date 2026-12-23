@@ -38,92 +38,142 @@ struct AudioPluginsView: View {
             }
     }
 
+    private func bytes(_ list: [PluginProduct]) -> Int64 { list.compactMap(\.bytes).reduce(0, +) }
+
     var body: some View {
         let visible = visible
         let order = visible.map(\.id)
-        SplitList(
-            query: $query, searchPrompt: "Search plug-ins or vendors",
-            selectAll: visible.isEmpty ? nil : (checks.state(of: order),
-                                                "\(visible.count) shown · \(LowtideFormat.bytes(visible.compactMap(\.bytes).reduce(0, +)))",
-                                                { checks.set(order, on: checks.state(of: order) != .on) })
-        ) {
+        let summary = "\(visible.count) · \(LowtideFormat.bytes(bytes(visible)))"
+        SplitList(query: $query, searchPrompt: "Search plug-ins or vendors",
+                  selectAll: visible.isEmpty ? nil : (checks.state(of: order), summary, { checks.set(order, on: checks.state(of: order) != .on) })) {
             HStack(spacing: Space.sm) {
-                Picker("Format", selection: $format) {
-                    Text("All formats (\(model.plugins.count))").tag("all")
-                    ForEach(PluginProduct.formatOrder, id: \.self) { name in
-                        let count = model.plugins.filter { $0.formats.contains { $0.format == name } }.count
-                        if count > 0 { Text("\(name) (\(count))").tag(name) }
-                    }
-                }
-                .labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
-                Picker("Sort", selection: $sort) { ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) } }
-                    .labelsHidden().frame(width: 112)
+                Segmented($sort, Sort.allCases.map { ($0, $0.label) })
+                Spacer(minLength: 0)
+                formatMenu
             }
-            .controlSize(.small)
         } list: {
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(visible) { plugin in row(plugin, order: order) }
-                    }
-                    .padding(.vertical, Space.xs)
-                    .padding(.bottom, checks.isEmpty ? 0 : 56)
-                }
-                .overlay {
-                    if !model.pluginsScanned {
-                        ScanningState(title: "Looking through the plug-in folders")
-                    } else if visible.isEmpty {
-                        EmptyState(model.plugins.isEmpty ? "No audio plug-ins" : "No matching plug-ins", symbol: "waveform",
-                                   message: model.plugins.isEmpty ? "Nothing in the AU, VST, VST3, CLAP, AAX or LV2 folders." : "Try another name or vendor.")
-                    }
-                }
-                if !checks.isEmpty {
-                    SelectionBar(count: checks.count, noun: "plug-in",
-                                 status: model.bulk?.text ?? LowtideFormat.bytes(model.plugins.filter { checks.has($0.id) }.compactMap(\.bytes).reduce(0, +)),
-                                 progress: model.bulk?.fraction, working: model.bulk != nil, clear: { checks.clear() }) {
-                        Button("Remove") { ask(Array(checks.ids)) }.buttonStyle(.lowtide(.destructive, size: .small)).disabled(model.bulk != nil)
-                    }
-                    .padding(Space.sm)
-                }
-            }
-            .animation(Motion.base, value: checks.isEmpty)
-            .onDeleteCommand { if let id = selectedID { ask(checks.targets(id)) } }
+            list(visible, order: order)
         } detail: {
-            if let plugin = model.plugins.first(where: { $0.id == selectedID }) {
-                FootprintMap(
-                    model: FootprintModel(
-                        locate: { [all = model.plugins] in await Footprint.locate(AudioPlugins.subject(plugin, all: all)) },
-                        remove: { paths, progress in
-                            await AppRemover.remove(AppRemover.Request(name: plugin.name, paths: paths), progress: progress)
-                        }),
-                    subject: "\(plugin.name) and its files",
-                    onRemoved: { result, bytes in
-                        AppsReport.finish(result, bytes: bytes) { InstalledAppsModel.shared.scan() }
-                        guard plugin.formats.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) else { return }
-                        model.forgetPlugins([plugin.id])
-                        if selectedID == plugin.id { selectedID = nil }
-                    }
-                ) {
-                    PluginHeader(plugin: plugin)
-                }
-                .id(plugin.id)
-            } else {
-                EmptyState("Select a plug-in", symbol: "waveform",
-                           message: "Pick a plug-in to map every format, preset, content library and installer file it left, wherever they are.")
-            }
+            detail(visible)
         }
         .onChange(of: model.plugins.map(\.id)) { _, ids in
             checks.keep(Set(ids))
             if selectedID == nil, let name = AppsLaunchView.select { selectedID = model.plugins.first { $0.name == name }?.id }
         }
+        .onExitCommand { if selectedID != nil { close() } else { checks.clear() } }
         .confirmation($confirm)
+    }
+
+    private func close() { withAnimation(Motion.base) { selectedID = nil } }
+
+    private var formatMenu: some View {
+        HStack(spacing: 4) {
+            if format != "all" { Clean.Chip(format, symbol: "xmark", on: true) { format = "all" } }
+            IconMenu("line.3.horizontal.decrease", help: "Formats") {
+                Picker("Format", selection: $format) {
+                    Text("Every Format").tag("all")
+                    ForEach(PluginProduct.formatOrder, id: \.self) { name in
+                        let count = model.plugins.count { $0.formats.contains { $0.format == name } }
+                        if count > 0 { Text("\(name) (\(count))").tag(name) }
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+        }
+    }
+
+    private func list(_ visible: [PluginProduct], order: [String]) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(visible) { plugin in row(plugin, order: order) }
+            }
+            .padding(.vertical, Space.xs)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !checks.isEmpty {
+                SelectionBar(count: checks.count, noun: "plug-in", status: model.bulk?.text ?? LowtideFormat.bytes(bytes(model.plugins.filter { checks.has($0.id) })),
+                             progress: model.bulk?.fraction, working: model.bulk != nil, clear: { checks.clear() }) {
+                    Button("Remove") { ask(Array(checks.ids)) }.buttonStyle(.lowtide(.destructive, size: .small)).disabled(model.bulk != nil)
+                }
+                .padding(Space.sm)
+            }
+        }
+        .overlay {
+            if !model.pluginsScanned {
+                SkeletonRows(count: 8, rowHeight: 48).frame(maxHeight: .infinity, alignment: .top)
+            } else if visible.isEmpty {
+                EmptyState(model.plugins.isEmpty ? "No audio plug-ins" : "Nothing matches", symbol: "waveform")
+            }
+        }
+        .animation(Motion.spring, value: checks.isEmpty)
+        .onDeleteCommand { if let id = selectedID { ask(checks.targets(id)) } }
+    }
+
+    @ViewBuilder private func detail(_ visible: [PluginProduct]) -> some View {
+        if let plugin = model.plugins.first(where: { $0.id == selectedID }) {
+            FootprintMap(model: footprint(of: plugin), name: plugin.name, verb: "Remove", onRemoved: { result, bytes in
+                AppsReport.finish(result, bytes: bytes) { model.scanPlugins() }
+                guard plugin.formats.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) else { return }
+                model.forgetPlugins([plugin.id])
+                if selectedID == plugin.id { close() }
+            }, onClose: close) {
+                PluginHeader(plugin: plugin)
+            }
+            .id(plugin.id)
+            .transition(.opacity)
+        } else if !model.pluginsScanned || (bytes(visible) == 0 && model.pluginsScanning) {
+            SpaceMapSkeleton().padding(Space.lg)
+        } else if !visible.isEmpty {
+            overview(visible).padding(Space.lg).transition(.opacity)
+        } else {
+            Color.clear
+        }
+    }
+
+    private func footprint(of plugin: PluginProduct) -> FootprintModel {
+        let all = model.plugins
+        return FootprintModel(
+            locate: { await Footprint.locate(AudioPlugins.subject(plugin, all: all)) },
+            remove: { paths, progress in await AppRemover.remove(AppRemover.Request(name: plugin.name, paths: paths), progress: progress) })
+    }
+
+    private func tile(_ plugin: PluginProduct, biggest: Double) -> MapTile {
+        let size = Double(plugin.bytes ?? 0)
+        return MapTile(id: plugin.id, name: plugin.name, bytes: plugin.bytes, weight: size,
+                       look: checks.has(plugin.id) ? .chosen : .lit((size / biggest).squareRoot()),
+                       path: plugin.formats.first?.path, note: plugin.formatNames.joined(separator: ", "))
+    }
+
+    /// Every plug-in by its maker.
+    private func overview(_ visible: [PluginProduct]) -> some View {
+        let biggest = Double(max(visible.compactMap(\.bytes).max() ?? 1, 1))
+        var groups: [MapGroup] = []
+        for (vendor, list) in Dictionary(grouping: visible, by: { $0.vendor ?? "Other" }) {
+            let sized = list.filter { ($0.bytes ?? 0) > 0 }.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+            guard !sized.isEmpty else { continue }
+            groups.append(MapGroup(id: vendor, title: vendor, bytes: bytes(list), tiles: sized.prefix(40).map { tile($0, biggest: biggest) }))
+        }
+        groups.sort { ($0.bytes ?? 0, $1.id) > ($1.bytes ?? 0, $0.id) }
+        return SpaceMap(Array(groups.prefix(24)), caption: "Pick a plug-in to see everything it keeps") { tile, _ in
+            if NSEvent.modifierFlags.contains(.command) {
+                checks.toggle(tile.id, in: visible.map(\.id), shift: false)
+            } else {
+                withAnimation(Motion.base) { selectedID = tile.id }
+            }
+        } menu: { tile in
+            if let plugin = visible.first(where: { $0.id == tile.id }) {
+                PathMenu(plugin.formats.first?.path ?? "")
+                Divider()
+                Button("Remove…", role: .destructive) { ask([plugin.id]) }
+            }
+        }
     }
 
     private func row(_ plugin: PluginProduct, order: [String]) -> some View {
         let targets = checks.targets(plugin.id)
         return SplitRow(checked: checks.has(plugin.id), checkLabel: "Select \(plugin.name)", selected: selectedID == plugin.id,
                             dimmed: model.removing.contains(plugin.id),
-                            onCheck: { checks.toggle(plugin.id, in: order) }, onSelect: { selectedID = plugin.id }) {
+                            onCheck: { checks.toggle(plugin.id, in: order) }, onSelect: { withAnimation(Motion.base) { selectedID = plugin.id } }) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(plugin.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
                 HStack(spacing: 6) {
@@ -135,7 +185,7 @@ struct AudioPluginsView: View {
             if let bytes = plugin.bytes {
                 Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
             } else {
-                Text("…").font(.mono(.xs)).foregroundStyle(palette.ink4.color).help("Measuring")
+                Clean.SizeLabel(bytes: nil, measuring: model.pluginsScanning)
             }
         }
         .contextMenu {
@@ -157,8 +207,7 @@ struct AudioPluginsView: View {
         guard !plugins.isEmpty else { return }
         confirm = ConfirmRequest(
             title: plugins.count == 1 ? "Remove \(plugins[0].name)?" : "Remove \(plugins.count) plug-ins?",
-            message: "\(appsNames(plugins.map(\.name))), with \(plugins.count == 1 ? "its" : "their") formats, presets and support files. "
-                + "Everything goes to the Trash, so you can restore it until you empty it. Files shared with the vendor’s other products are kept.",
+            message: "\(plugins.count == 1 ? "Its" : "Their") formats, presets and support files go to the Trash. Files other products share stay.",
             confirm: "Move to Trash"
         ) {
             model.removePlugins(plugins)

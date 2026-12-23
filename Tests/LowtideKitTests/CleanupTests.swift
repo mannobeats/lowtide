@@ -474,6 +474,29 @@ final class CleanupScratch {
         s.dir("a/b")
         #expect(DuplicateFinder.normalize([s.path("a"), s.path("a/b"), s.path("missing"), "relative"]) == [s.path("a")])
     }
+
+    /// A copy made in Finder shares its storage: removing it frees nothing.
+    @Test func clonesTakeNoSpace() async throws {
+        let s = CleanupScratch()
+        s.dir("d")
+        let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try data.write(to: URL(fileURLWithPath: s.path("d/one.bin")))
+        try data.write(to: URL(fileURLWithPath: s.path("d/real.bin")))
+        try #require(clonefile(s.path("d/one.bin"), s.path("d/clone.bin"), 0) == 0)
+        for name in ["one", "real", "clone"] {
+            let fd = open(s.path("d/\(name).bin"), O_RDONLY)
+            fsync(fd)
+            close(fd)
+        }
+        let groups = CleanupLock([DuplicateGroup]())
+        _ = await DuplicateFinder.scan([s.path("d")], minBytes: 1, home: s.root, progress: { _ in }) { group in groups.update { $0.append(group) } }
+        let group = try #require(groups.value.first)
+        #expect(group.files.count == 3)
+        #expect(group.wasted == 300_000)
+        #expect(group.freed([s.path("d/clone.bin")]) == 0)
+        #expect(group.freed([s.path("d/real.bin")]) == 300_000)
+        #expect(group.freed([s.path("d/clone.bin"), s.path("d/one.bin")]) == 300_000)
+    }
 }
 
 @Suite struct LeftoverTests {
