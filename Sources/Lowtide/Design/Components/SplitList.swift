@@ -10,8 +10,19 @@ struct SplitList<Filters: View, List: View, Detail: View>: View {
     @ViewBuilder var filters: Filters
     @ViewBuilder var list: List
     @ViewBuilder var detail: Detail
+    /// Shared by every split, so the app keeps one rhythm.
+    @AppStorage("splitListWidth") private var width = 348.0
+    @State private var dragStart: Double?
 
     var body: some View {
+        GeometryReader { geo in
+            // The detail always keeps its room, whatever width was chosen.
+            split(list: min(max(width, 300), max(300, min(520, geo.size.width - 380))))
+        }
+        .hairline(.top)
+    }
+
+    private func split(list listWidth: Double) -> some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: Space.sm) {
@@ -24,21 +35,39 @@ struct SplitList<Filters: View, List: View, Detail: View>: View {
                 if let selectAll {
                     HStack(spacing: Space.sm) {
                         Checkbox(selectAll.state, label: "Select all", toggle: selectAll.toggle)
-                        Text(selectAll.summary).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                        Text(selectAll.summary.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, Space.md)
-                    .frame(height: 30)
+                    .frame(height: 32)
                     .hairline(.bottom)
                     .hairline(.top)
                 }
                 list.frame(maxHeight: .infinity)
             }
-            .frame(width: 330)
+            .frame(width: listWidth)
             .hairline(.trailing)
+            .overlay(alignment: .trailing) { divider(listWidth) }
+            .zIndex(1)
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .hairline(.top)
+    }
+
+    /// Drag to resize, double-click for the standard width.
+    private func divider(_ current: Double) -> some View {
+        Color.clear
+            .frame(width: 9)
+            .contentShape(.rect)
+            .offset(x: 4)
+            .pointerStyle(.columnResize)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { drag in
+                    if dragStart == nil { dragStart = current }
+                    width = min(max((dragStart ?? current) + drag.translation.width, 300), 520)
+                }
+                .onEnded { _ in dragStart = nil })
+            .onTapGesture(count: 2) { withAnimation(Motion.spring) { width = 348 } }
+            .accessibilityHidden(true)
     }
 }
 

@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DockPresence.start()
         statusItem = StatusItemController()
+        PrivacyMask.launch()
         // Spaces give each other their data before any of them starts.
         Integration.wire()
         AppsLifecycle.launch()
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { WindowRouter.catchOpenAction() }
         // First launch: onboarding (never over a page capture or a self-test).
         if !ProcessInfo.processInfo.arguments.contains("--page") { OnboardingWindow.showIfNeeded() }
+        Stage.listenIfTesting()
         if ProcessInfo.processInfo.arguments.contains("--selftest") {
             Task { await SelfTest.run() }
         }

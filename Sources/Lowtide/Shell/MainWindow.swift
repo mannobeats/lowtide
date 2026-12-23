@@ -116,27 +116,3 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
     func updateNSView(_ view: NSVisualEffectView, context: Context) { view.material = material }
 }
-
-/// Hides addresses, hostnames and user names on screen.
-extension EnvironmentValues {
-    @Entry var privacy: Bool = false
-}
-
-extension View {
-    /// Blurs this view while Privacy Mode is on.
-    func privacyBlur(_ on: Bool) -> some View {
-        blur(radius: on ? 5 : 0).accessibilityHidden(on)
-    }
-}
-
-/// A hostname, address or name, masked in Privacy Mode.
-struct Sensitive: View {
-    @Environment(\.privacy) private var privacy
-    let text: String
-    var font: Font = .mono(.xs)
-    var body: some View {
-        Text(privacy ? String(repeating: "•", count: min(max(text.count, 4), 14)) : text)
-            .font(font)
-            .textSelection(.enabled)
-    }
-}

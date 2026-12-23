@@ -103,8 +103,8 @@ pull request.
 - `WindowRouter.showMain()`, `WindowRouter.showSettings()`.
 - `.confirmation($request)` with `ConfirmRequest(title:message:confirm:action:)` before anything
   destructive or consequential.
-- Environment: `@Environment(\.palette)`, `\.spaceHue`, `\.privacy`. Use `Sensitive(text:)` or
-  `.privacyBlur(privacy)` for IPs, hostnames, user names, paths with user names.
+- Environment: `@Environment(\.palette)`, `\.spaceHue`. Privacy Mode: `text.masked`,
+  `.privacyBlur()`, `Sensitive(text:)` (DESIGN.md, Privacy mode).
 
 ## Design system (read DESIGN.md)
 
@@ -171,6 +171,9 @@ scripts/test.sh                           # unit tests (one at a time on purpose
 scripts/run-page.sh <name> network/live   # build a private copy, open a page, capture a PNG
 ```
 
+`scripts/tour.sh <name> <folder> [page …]` walks one running copy through pages and captures each
+without bringing it to the front (`SIZE`, `THEME`, `PRIVACY`, `WAIT`, `KEEP`, `NOBUILD`; it drives
+`App/Stage.swift`); `~/Library/Developer/Lowtide/sheet out.png 2 1000 *.png` lays captures side by side.
 `LOWTIDE_SCRATCH` and `LOWTIDE_TEST_SCRATCH` pick other build folders, for working in several
 checkouts at once. `run-page.sh` prints the PNG path: **look at every page you change** with real
 data, and fix what looks wrong: clipped text, empty bands, misaligned edges, unreadable contrast.

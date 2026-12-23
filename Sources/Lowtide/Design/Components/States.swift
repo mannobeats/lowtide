@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// What a page shows before there is data: what it is, why it's empty, the
-/// one thing to do.
+/// What a page shows before there is data: one object (the space's hero art,
+/// or a symbol on a lit tile), what's missing in a few words, one line of why,
+/// the one thing to do. One picture, never two.
 struct EmptyState<Action: View>: View {
     @Environment(\.palette) private var palette
-    let symbol: String
+    @Environment(\.spaceHue) private var hue
+    let symbol: String?
+    let art: String?
     let title: String
     var message: String?
     @ViewBuilder var action: Action
@@ -12,25 +15,91 @@ struct EmptyState<Action: View>: View {
     init(_ title: String, symbol: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
         self.title = title
         self.symbol = symbol
+        self.art = nil
+        self.message = message
+        self.action = action()
+    }
+
+    init(_ title: String, art: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
+        self.title = title
+        self.symbol = nil
+        self.art = art
         self.message = message
         self.action = action()
     }
 
     var body: some View {
-        VStack(spacing: Space.md) {
-            Image(systemName: symbol)
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(palette.ink3.color)
-                .symbolRenderingMode(.hierarchical)
-            Text(title).font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
+        VStack(spacing: 0) {
+            picture.padding(.bottom, Space.lg)
+            Text(title.masked).font(.ui(.lg, .semibold)).tracking(-0.2).foregroundStyle(palette.ink.color)
+                .multilineTextAlignment(.center)
             if let message {
-                Text(message).font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                    .multilineTextAlignment(.center).frame(maxWidth: 380)
+                Text(message.masked).font(.ui(.sm)).foregroundStyle(palette.ink3.color).lineSpacing(2)
+                    .multilineTextAlignment(.center).frame(maxWidth: 360).padding(.top, 6)
             }
-            action.padding(.top, Space.xs)
+            HStack(spacing: Space.sm) { action }.padding(.top, Space.xl)
         }
         .padding(Space.xxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var picture: some View {
+        let light = palette.hueTint(hue)
+        if let art {
+            HeroArt(art, size: 104).shadow(color: light.opacity(palette.dark ? 0.3 : 0.14).color, radius: 34, y: 12)
+        } else if let symbol {
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .regular))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(palette.place(hue).color)
+                .frame(width: 60, height: 60)
+                .background(palette.face, in: .rect(cornerRadius: Radius.sheet, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.sheet, style: .continuous).strokeBorder(palette.edge))
+                .shadow(color: light.opacity(palette.dark ? 0.22 : 0.1).color, radius: 30, y: 10)
+        }
+    }
+}
+
+/// Lines where rows will be, with light passing over them: a list that is
+/// being read, at the size it will have.
+struct SkeletonRows: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var count = 6
+    var rowHeight: CGFloat = 48
+    @State private var passing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { row in
+                HStack(spacing: Space.md) {
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous).frame(width: 28, height: 28)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Capsule().frame(width: [150, 110, 180, 130][row % 4], height: 9)
+                        Capsule().frame(width: [90, 130, 70, 110][row % 4], height: 7).opacity(0.6)
+                    }
+                    Spacer()
+                    Capsule().frame(width: 48, height: 9)
+                }
+                .padding(.horizontal, Space.lg)
+                .frame(height: rowHeight)
+                .opacity(1 - Double(row) / Double(count + 1))
+            }
+        }
+        .foregroundStyle(palette.fill.color)
+        .overlay {
+            if !reduceMotion {
+                GeometryReader { geo in
+                    LinearGradient(colors: [.clear, palette.ink.opacity(0.05).color, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: geo.size.width * 0.5)
+                        .offset(x: passing ? geo.size.width : -geo.size.width * 0.5)
+                }
+                .clipped()
+            }
+        }
+        .onAppear { withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) { passing = true } }
+        .accessibilityElement()
+        .accessibilityLabel("Loading")
     }
 }
 
@@ -50,7 +119,7 @@ struct ScanningState: View {
             }
             Text(title).font(.ui(.sm, .medium)).foregroundStyle(palette.ink2.color)
             if let detail {
-                Text(detail).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                Text(detail.masked).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 420)
             }
         }

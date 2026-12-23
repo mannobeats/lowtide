@@ -15,12 +15,14 @@ final class SidebarBadges {
 }
 
 /// A Mac source list for the current space: its name as the title, 28 pt
-/// rows, group headings, an 8 pt selection in the brand tint. Home and
+/// rows, group headings, a selection in the space's hue that glides to the
+/// page you pick. Home and
 /// Network have none; it slides shut instead of jumping.
 struct SourceList: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var model = AppModel.shared
+    @Namespace private var selection
     @State private var shown: SpaceID = .apps
     /// Bumped when an extension is switched on or off (its group changes).
     @State private var revision = 0
@@ -54,9 +56,9 @@ struct SourceList: View {
                                 .padding(.horizontal, 8)
                                 .padding(.top, 16)
                         }
-                        VStack(spacing: 1) {
+                        VStack(spacing: 2) {
                             ForEach(group.1) { page in
-                                SourceRow(page: page, active: model.page == page) { model.open(page) }
+                                SourceRow(page: page, active: model.page == page, hue: shown.hue, selection: selection) { model.open(page) }
                             }
                         }
                     }
@@ -64,11 +66,12 @@ struct SourceList: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
                 .padding(.bottom, 16)
+                .animation(Motion.spring(reduceMotion), value: model.page)
             }
             .scrollIndicators(.never)
         }
-        .frame(width: 248)
-        .frame(width: open ? 248 : 0, alignment: .leading)
+        .frame(width: 224)
+        .frame(width: open ? 224 : 0, alignment: .leading)
         .clipped()
         .opacity(open ? 1 : 0)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: open)
@@ -89,19 +92,24 @@ private struct SourceRow: View {
     private var badges = SidebarBadges.shared
     let page: Page
     let active: Bool
+    let hue: Double
+    let selection: Namespace.ID
     let action: () -> Void
 
-    init(page: Page, active: Bool, action: @escaping () -> Void) {
+    init(page: Page, active: Bool, hue: Double, selection: Namespace.ID, action: @escaping () -> Void) {
         self.page = page
         self.active = active
+        self.hue = hue
+        self.selection = selection
         self.action = action
     }
 
     var body: some View {
+        let place = palette.place(hue)
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 NavIcon(page.glyph, filled: active, size: 16)
-                    .foregroundStyle((active ? palette.brand : hovering ? palette.ink2 : palette.ink3).color)
+                    .foregroundStyle((active ? place : hovering ? palette.ink2 : palette.ink3).color)
                 HStack(spacing: 6) {
                     Text(page.title).foregroundStyle((active || hovering ? palette.ink : palette.ink2).color)
                     if let total = badges.totals[page], total > 0 {
@@ -116,11 +124,17 @@ private struct SourceRow: View {
                 }
                 CountCapsule(value: badges.counts[page] ?? 0, warning: badges.warning.contains(page))
             }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background((active ? (windowState == .inactive ? palette.selected : palette.selectedBrand)
-                         : hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color,
-                        in: .rect(cornerRadius: Radius.md))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        .fill((windowState == .inactive ? palette.selected : place.opacity(palette.dark ? 0.15 : 0.13)).color)
+                        .matchedGeometryEffect(id: "selection", in: selection)
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(palette.hover.color)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -153,6 +167,8 @@ struct SpaceTabs: View {
     @Environment(\.palette) private var palette
     private var model = AppModel.shared
     private var badges = SidebarBadges.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
     let space: SpaceID
 
     init(space: SpaceID) { self.space = space }
@@ -161,20 +177,26 @@ struct SpaceTabs: View {
         HStack(spacing: 4) {
             ForEach(space.pages) { page in
                 let active = model.page == page
+                let place = palette.place(space.hue)
                 Button { model.open(page) } label: {
                     HStack(spacing: 7) {
                         NavIcon(page.glyph, filled: active, size: 15)
-                            .foregroundStyle((active ? palette.brand : palette.ink3).color)
+                            .foregroundStyle((active ? place : palette.ink3).color)
                         Text(page.title).font(.ui(.sm)).foregroundStyle((active ? palette.ink : palette.ink2).color)
                         if badges.dots.contains(page) {
                             Circle().fill(palette.warn.color).frame(width: 6, height: 6)
                         }
                         CountCapsule(value: badges.counts[page] ?? 0, warning: badges.warning.contains(page))
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .frame(height: 30)
-                    .background((active ? palette.selectedBrand : ColorValue(r: 0, g: 0, b: 0, a: 0)).color, in: .rect(cornerRadius: Radius.md))
-                    .contentShape(.rect)
+                    .background {
+                        if active {
+                            Capsule().fill(place.opacity(palette.dark ? 0.15 : 0.13).color)
+                                .matchedGeometryEffect(id: "tab", in: selection)
+                        }
+                    }
+                    .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .help(page.title)
@@ -182,5 +204,6 @@ struct SpaceTabs: View {
             }
         }
         .fixedSize()
+        .animation(Motion.spring(reduceMotion), value: model.page)
     }
 }

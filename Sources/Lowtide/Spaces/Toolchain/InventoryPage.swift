@@ -311,7 +311,7 @@ struct SourcePage: View {
             content(scan: scan, visible: visible)
         }
         .overlay(alignment: .bottom) {
-            ToolSelectionBar(count: chosen.count > 1 ? chosen.count : 0, noun: ("package", "packages"), clear: { selection = [] }) {
+            SelectionBar(count: chosen.count > 1 ? chosen.count : 0, noun: "package", clear: { selection = [] }) {
                 let updatable = chosen.filter(\.package.canUpdate)
                 if !updatable.isEmpty {
                     Button("Update \(updatable.count)", systemImage: "arrow.up") {
@@ -325,6 +325,7 @@ struct SourcePage: View {
                         .buttonStyle(.lowtide(.destructive, size: .small))
                 }
             }
+            .padding(Space.lg)
             .animation(Motion.spring, value: chosen.count > 1)
         }
         .inspector(isPresented: Binding(get: { detailItem != nil }, set: { if !$0 { detailsClosed = true } })) {

@@ -29,7 +29,6 @@ final class StatusLine {
 
 struct StatusBar: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     private var line = StatusLine.shared
     private var jobs = Jobs.shared
 
@@ -50,7 +49,7 @@ struct StatusBar: View {
                 HStack(spacing: 5) {
                     if item.tone != .neutral { Circle().fill(item.tone.color(palette).color).frame(width: 6, height: 6) }
                     if let symbol = item.symbol { Image(systemName: symbol).font(.system(size: 10)) }
-                    Text(item.text).font(.mono(.xxs)).lineLimit(1)
+                    Text(item.text.masked).font(.mono(.xxs)).lineLimit(1)
                 }
                 .foregroundStyle(palette.ink3.color)
             }
@@ -65,7 +64,7 @@ struct StatusBar: View {
                         } else {
                             ProgressView().controlSize(.mini)
                         }
-                        Text(job.detail.isEmpty ? job.title : "\(job.title): \(job.detail)")
+                        Text((job.detail.isEmpty ? job.title : "\(job.title): \(job.detail)").masked)
                             .font(.ui(.xxs)).lineLimit(1).frame(maxWidth: 280, alignment: .leading)
                     }
                     .foregroundStyle(palette.ink2.color)

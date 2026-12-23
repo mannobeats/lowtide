@@ -114,36 +114,6 @@ struct ToolCommandLine: View {
     }
 }
 
-/// The bar that floats over a list while rows are ticked.
-struct ToolSelectionBar<Actions: View>: View {
-    @Environment(\.palette) private var palette
-    let count: Int
-    let noun: (String, String)
-    var status: String?
-    let clear: () -> Void
-    @ViewBuilder var actions: Actions
-
-    var body: some View {
-        if count > 0 {
-            HStack(spacing: Space.md) {
-                Text("\(count.formatted()) \(count == 1 ? noun.0 : noun.1) selected")
-                    .font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).monospacedDigit()
-                if let status { Text(status).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1) }
-                Spacer(minLength: Space.md)
-                actions
-                IconButton("xmark", help: "Clear selection", action: clear)
-            }
-            .padding(.leading, Space.lg)
-            .padding(.trailing, Space.xs)
-            .padding(.vertical, Space.xs)
-            .frame(maxWidth: 560)
-            .overlaySurface()
-            .padding(.bottom, Space.lg)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-}
-
 /// Recent operations, newest first: a dot, what happened, where, when,
 /// and a live status line.
 struct RecentToolActivity: View {
