@@ -15,7 +15,7 @@ enum NetworkLifecycle {
             var lines = [StatusMenu.Line("↓ \(NetFormat.rate(s.rateIn))  ↑ \(NetFormat.rate(s.rateOut)) · \(LowtideFormat.count(s.appsOnline, "app")) online",
                                          symbol: "network") { AppModel.shared.show(.networkLive) }]
             for app in model.flaggedApps.prefix(3) {
-                lines.append(StatusMenu.Line("Review \(app.name) (risk \(app.score))", symbol: "exclamationmark.triangle") {
+                lines.append(StatusMenu.Line("Review \(ProgramNames.title(app.name)) · \(app.score) of 100", symbol: "exclamationmark.triangle") {
                     model.pendingTarget = .app(app.name)
                     AppModel.shared.show(.networkLive)
                 })
@@ -26,13 +26,13 @@ enum NetworkLifecycle {
                 })
             }
             if let report = model.unseenBriefing {
-                lines.append(StatusMenu.Line(report.headline, symbol: "moon.stars") { AppModel.shared.show(.overnight) })
+                lines.append(StatusMenu.Line(report.headline.masked, symbol: "moon.stars") { AppModel.shared.show(.overnight) })
             }
             return lines
         }
     }
 
-    /// Kills a running nettop, stops capture, saves the memory of normal.
+    /// Stops the sampler and capture, saves the memory of normal.
     static func terminate() {
         NetworkModel.shared.stop()
     }

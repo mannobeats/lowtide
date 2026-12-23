@@ -6,7 +6,6 @@ import SwiftUI
 /// world map with the last hour under it, and every connection.
 struct NetworkLivePage: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     @Bindable private var model = NetworkModel.shared
     @State private var target: MapTarget?
     @State private var replay: Millis?
@@ -21,7 +20,7 @@ struct NetworkLivePage: View {
             if model.overview.ready {
                 GeometryReader { geo in page(geo.size) }
             } else {
-                ScanningState(title: "Listening to every connection on this Mac…")
+                ScanningState(title: "Reading connections…")
             }
         }
         .watchesNetwork()
@@ -93,7 +92,7 @@ struct NetworkLivePage: View {
         let online = model.overview.apps.count
         return online == 0 ? "Nothing is online right now"
             : flagged.isEmpty ? "\(LowtideFormat.count(online, "app")) online, all behaving"
-            : "\(LowtideFormat.count(online, "app")) online · \(flagged.count) \(flagged.count == 1 ? "needs" : "need") a look"
+            : "\(LowtideFormat.count(online, "app")) online, \(flagged.count) \(flagged.count == 1 ? "needs" : "need") a look"
     }
 
     /// One line of numbers under the title; the full sentence is its tooltip.
@@ -114,22 +113,28 @@ struct NetworkLivePage: View {
     /// action, straight on the map in place of a full hero.
     private var summary: some View {
         let flagged = model.flaggedApps
-        return HStack(spacing: Space.lg) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    StatusDot(tone: flagged.isEmpty ? .ok : .warn, pulsing: !flagged.isEmpty)
-                    Text(title).font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
-                        .contentTransition(.numericText())
+        let answer = VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                StatusDot(tone: flagged.isEmpty ? .ok : .warn, pulsing: !flagged.isEmpty)
+                Text(title).font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
+                    .contentTransition(.numericText())
+            }
+            Text(detail.short).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+        }
+        .lineLimit(1)
+        .help(detail.full)
+        // Short of room, the answer stays whole and its button goes: the side
+        // column and the Packets page have both.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.lg) {
+                answer
+                if let worst = flagged.first {
+                    Button("Review \(ProgramNames.title(worst.name))") { lock(worst.name) }.buttonStyle(.lowtide(.primary, size: .small))
+                } else {
+                    CaptureButton(primary: false)
                 }
-                Text(detail.short).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
             }
-            .lineLimit(1)
-            .help(detail.full)
-            if let worst = flagged.first {
-                Button("Review \(worst.name)") { lock(worst.name) }.buttonStyle(.lowtide(.primary, size: .small))
-            } else {
-                CaptureButton()
-            }
+            answer
         }
         .animation(Motion.base, value: title)
     }
@@ -139,20 +144,20 @@ struct NetworkLivePage: View {
         HStack(spacing: 2) {
             Segmented($model.liveView, [(.map, "Map"), (.connections, "Connections")])
                 .padding(.trailing, Space.xs)
-            IconButton(model.ping ? "speaker.wave.2" : "speaker.slash", help: model.ping ? "Alert sound on: click to mute" : "Play a sound on new events",
+            IconButton(model.ping ? "speaker.wave.2" : "speaker.slash", help: model.ping ? "Mute alerts" : "Sound on new alerts",
                        active: model.ping) {
                 model.ping.toggle()
                 if model.ping { NetworkSound.ping(alert: true) }
             }
             if side {
-                IconButton("sidebar.right", help: model.sideHidden ? "Show the side column (⌥⌘0)" : "Hide the side column (⌥⌘0)",
+                IconButton("sidebar.right", help: model.sideHidden ? "Show details (⌥⌘0)" : "Hide details (⌥⌘0)",
                            active: !model.sideHidden) {
                     withAnimation(Motion.base) { model.sideHidden.toggle() }
                 }
                 .keyboardShortcut("0", modifiers: [.command, .option])
             }
             IconButton(app.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                       help: app.immersive ? "Leave full screen (⇧⌘F)" : "Full screen: only the map (⇧⌘F)", action: toggleFullScreen)
+                       help: app.immersive ? "Leave full screen (⇧⌘F)" : "Full screen (⇧⌘F)", action: toggleFullScreen)
                 .keyboardShortcut("f", modifiers: [.command, .shift])
         }
     }
@@ -221,7 +226,7 @@ struct NetworkLivePage: View {
                 .padding(.top, Space.md)
                 if let replay {
                     let at = frame?.t ?? replay
-                    Text("Replaying \(NetFormat.clock(at)), \(max(1, Int((Double(Millis.now - at) / 60_000).rounded()))) min ago")
+                    Text("\(NetFormat.clock(at)), \(max(1, Int((Double(Millis.now - at) / 60_000).rounded()))) min ago")
                         .font(.ui(.xs)).foregroundStyle(palette.ink2.color)
                         .padding(.horizontal, Space.md).padding(.vertical, 5)
                         .flatSurface(radius: 999)
