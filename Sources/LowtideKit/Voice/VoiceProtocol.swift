@@ -101,7 +101,7 @@ public struct VoicePrefs: Codable, Equatable, Sendable {
     /// Days history is kept; 0 keeps it until cleared.
     public var keepDays = 30
     /// The microphone stays open between takes, so the first word isn't lost.
-    public var keepReady = true
+    public var keepReady = false
     /// ISO code, or "auto".
     public var language = "auto"
     /// A device uid, or nil for the system's input.

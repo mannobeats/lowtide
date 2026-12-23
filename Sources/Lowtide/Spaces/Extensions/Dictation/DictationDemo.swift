@@ -29,7 +29,7 @@ struct DictationDemo: View {
             page
             TimelineView(.animation(paused: !model.animating)) { context in
                 HUDStack(frame: model.frame(at: context.date, level: voice.value, reduced: reduced),
-                         palette: palette.dark ? .dark : .light) { _ in }
+                         palette: palette.dark ? .dark : .light, personal: false) { _ in }
             }
         }
         .frame(height: height)

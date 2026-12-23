@@ -18,7 +18,7 @@ struct DictationSummary: View {
                 Spacer(minLength: 0)
                 figure(stats.total(from: today).words.formatted(), "today")
             }
-            Strip(days: stats.strip(today: today))
+            Strip(days: stats.strip(today: today)).privacyBlur()
         }
         .padding(Space.xl)
         .card()
@@ -27,6 +27,7 @@ struct DictationSummary: View {
     private func figure(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value).font(.title(.xl)).monospacedDigit().foregroundStyle(palette.ink.color).contentTransition(.numericText())
+                .privacyBlur()
             Text(label).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
         }
         .lineLimit(1)
@@ -54,6 +55,7 @@ struct DictationStatsSection: View {
                                 Meter(value: Double(item.count) / Double(most))
                                 Text(item.count.formatted()).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
                                     .frame(width: 36, alignment: .trailing)
+                                    .privacyBlur()
                             }
                         }
                     }

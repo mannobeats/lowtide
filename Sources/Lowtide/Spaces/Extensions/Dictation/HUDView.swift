@@ -58,6 +58,8 @@ struct HUDView: View {
 struct HUDStack: View {
     let frame: HUDFrame
     let palette: HUDPalette
+    /// False for a demo's made-up sentence.
+    var personal = true
     let run: (VoiceAction) -> Void
 
     var body: some View {
@@ -121,7 +123,7 @@ struct HUDStack: View {
         }
         .foregroundStyle(ink.color)
         .offset(y: words.scroll.x)
-        .privacyBlur()
+        .modifier(PersonalRow(on: personal))
     }
 
     // MARK: The plate
@@ -261,8 +263,8 @@ private struct FilamentPainter {
         let cy = size.height / 2
         let full = max(0, width - Self.inset * 2 - frame.right)
         let half = full / 2 * max(0, m.span.x)
-        let centre = (width - frame.right) / 2
-        let cx = centre + (HUDPlate.glyphX - centre) * m.anchor.x
+        let center = (width - frame.right) / 2
+        let cx = center + (HUDPlate.glyphX - center) * m.anchor.x
         if m.wire.x > 0.01 && half > 0.5 { thread(&context, cx: cx, cy: cy, half: half) }
         if let label = frame.label, m.draw.x > 0.01 { glyph(&context, label.glyph, x: cx, cy: cy) }
     }

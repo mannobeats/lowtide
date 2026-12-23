@@ -185,12 +185,12 @@ struct DictationPage: View {
             PrefsRow("Starts and stops", hint: dictation.prefs.mode.hint) {
                 Segmented($dictation.prefs.mode, DictationMode.allCases.map { ($0, $0.title) })
             }
-            PrefsRow("Microphone", hint: missing ? dictation.status.microphone.map { "Using \($0) until it’s back" } : nil) {
+            PrefsRow("Microphone", hint: missing ? dictation.status.microphone.map { "Using \($0.masked) until it’s back" } : nil) {
                 Picker("Microphone", selection: $dictation.prefs.microphone) {
                     Text("System default").tag(String?.none)
                     if !dictation.devices.isEmpty { Divider() }
                     ForEach(dictation.devices) { device in
-                        Text(device.name).tag(String?.some(device.uid))
+                        Text(device.name.masked).tag(String?.some(device.uid))
                     }
                     // A saved microphone that isn't plugged in keeps its place.
                     if let picked = dictation.prefs.microphone, !dictation.devices.contains(where: { $0.uid == picked }) {

@@ -97,7 +97,7 @@ final class VoiceOverlay {
         if panel.isVisible && !here { panel.orderOut(nil) }
         // Set afresh on every show: AppKit can keep a panel tied to one Space
         // after the Dock icon comes or goes while still reporting the old
-        // behaviour, and setting an unchanged one does nothing (Hex #1084).
+        // behavior, and setting an unchanged one does nothing (Hex #1084).
         panel.collectionBehavior = []
         panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary,
                                     .ignoresCycle]

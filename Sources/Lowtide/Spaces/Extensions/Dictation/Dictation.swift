@@ -220,7 +220,7 @@ final class Dictation {
             // Said once, not on every take.
             let news = standsIn && (name != status.microphone || !status.standsIn)
             status.apply(message)
-            VoiceOverlay.shared.model.say(news ? "Using \(name)" : nil)
+            VoiceOverlay.shared.model.say(news ? "Using \(name.masked)" : nil)
         default:
             status.apply(message)
         }

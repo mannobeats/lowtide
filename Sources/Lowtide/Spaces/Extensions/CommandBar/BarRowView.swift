@@ -91,7 +91,7 @@ struct BarRowView: View {
 
 /// Blurs a row that is personal as a whole: a file, a saved server, a
 /// script's own output.
-private struct PersonalRow: ViewModifier {
+struct PersonalRow: ViewModifier {
     let on: Bool
     func body(content: Content) -> some View {
         if on { content.privacyBlur() } else { content }
