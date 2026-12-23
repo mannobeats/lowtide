@@ -23,6 +23,8 @@ public struct InputLine: Equatable, Sendable {
         case refresh
         /// Close any suggestions.
         case hide
+        /// Nothing was typed.
+        case ignored
         /// Enter: a command to remember (nil when it shouldn't be).
         case submitted(command: String?, accepted: Bool)
     }
@@ -31,6 +33,16 @@ public struct InputLine: Equatable, Sendable {
     static let cursorKeys: [String: String] = [
         "\u{1b}OC": "\u{1b}[C", "\u{1b}OD": "\u{1b}[D", "\u{1b}OF": "\u{1b}[F", "\u{1b}OH": "\u{1b}[H",
     ]
+
+    /// What the terminal answers by itself: the cursor's position, its
+    /// colours and abilities, focus and mouse reports. Programs ask for
+    /// these all the time; nobody typed them.
+    static let reply = try! NSRegularExpression(pattern: "^(?:\u{1b}\\[(?:\\??\\d+;\\d+(?:;\\d+)?R|[?>=]?[\\d;]*c|\\??[\\d;]*n|\\??[\\d;]+\\$y|[IO]|<[\\d;]+[Mm]|[\\d;]+t|\\?\\d+u|M[\\s\\S]{3})|\u{1b}[\\]P_][\\s\\S]*?(?:\u{07}|\u{1b}\\\\))+$")
+
+    public static func isReply(_ data: String) -> Bool {
+        guard data.hasPrefix("\u{1b}"), data.utf16.count > 2 else { return false }
+        return reply.firstMatch(in: data, range: NSRange(data.startIndex..., in: data)) != nil
+    }
 
     static func hasUnsupportedControl(_ data: String) -> Bool {
         data.unicodeScalars.contains { $0.value == 27 || $0.value < 9 || ($0.value > 10 && $0.value < 32) }
@@ -46,6 +58,7 @@ public struct InputLine: Equatable, Sendable {
     /// Feeds the bytes just sent to the shell. On the alternate screen (vim,
     /// less) nothing is a command line.
     public mutating func feed(_ raw: String, alternateScreen: Bool = false) -> Effect {
+        if Self.isReply(raw) { return .ignored }
         let data = Self.cursorKeys[raw] ?? raw
         if alternateScreen {
             reset()
