@@ -2,7 +2,7 @@ import LowtideKit
 import SwiftUI
 
 /// The System space's actions for ⌘K, the command bar and menus: the quick
-/// controls (keep awake, the colour picker, extra brightness, the mic).
+/// controls (keep awake, the color picker, extra brightness, the mic).
 enum SystemActions {
     static var all: [AppAction] {
         let awake = KeepAwake.shared.state.on
@@ -23,7 +23,7 @@ enum SystemActions {
                     }
                 }
             },
-            AppAction(id: "system.pick-colour", title: "Pick a Colour from the Screen",
+            AppAction(id: "system.pick-color", title: "Pick a Color from the Screen",
                       subtitle: "Copies its hex code", symbol: "eyedropper", keywords: "color picker hex eyedropper",
                       space: .system) {
                 Task {

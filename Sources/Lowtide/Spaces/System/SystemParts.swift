@@ -55,7 +55,7 @@ struct SplitLayout: Layout {
     }
 }
 
-/// A coloured dot before a legend label.
+/// A colored dot before a legend label.
 struct LegendDot: View {
     let color: Color
     var body: some View { Circle().fill(color).frame(width: 8, height: 8) }
@@ -107,7 +107,6 @@ struct FactRow: View {
             Spacer(minLength: Space.sm)
             Text(value).monospacedDigit()
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
-                .contentTransition(.numericText())
         }
         .font(.ui(.xs))
     }
@@ -126,7 +125,6 @@ struct PanelHeading: View {
             Spacer(minLength: Space.sm)
             Text(value).font(.title(.xl)).monospacedDigit()
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
-                .contentTransition(.numericText())
         }
     }
 }

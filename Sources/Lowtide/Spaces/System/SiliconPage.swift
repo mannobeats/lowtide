@@ -11,7 +11,7 @@ struct SiliconPage: View {
     var body: some View {
         PageScaffold {
             PageHero(title, detail: detail, art: "system") {
-                Button("Show processes") { AppModel.shared.open(.processes) }.buttonStyle(.primary)
+                Button("Show Processes") { AppModel.shared.open(.processes) }.buttonStyle(.primary)
             }
         } content: {
             SiliconMap()
@@ -23,68 +23,74 @@ struct SiliconPage: View {
                     ThermalPanel(sample: sample, fans: model.detail?.fans ?? []).card(padding: Space.lg)
                 }
             }
-            Timelines(samples: model.samples)
+            Timelines(model: model)
         }
         .systemFeed("page.silicon")
     }
 
     private var title: String {
         guard let sample = model.latest else { return model.chip?.name ?? "This Mac" }
-        let mood = SystemFormat.mood(thermal: sample.thermal, cpuTemp: sample.cpuTemp)
-        return "\(mood) · \(Int(sample.power.total.rounded())) W"
+        let mood = SystemFormat.mood(thermal: sample.thermal, peak: sample.cpuPeak, cpu: sample.cpu, gpu: sample.gpu)
+        guard sample.power.total > 0 else { return mood }
+        return "\(mood) at \(Int(sample.power.total.rounded())) W"
     }
 
     private var detail: String {
         guard let chip = model.chip else { return "Reading the chip…" }
-        var parts = ["\(chip.name) · \(chip.cores)-core CPU (\(chip.performance) performance, \(chip.efficiency) efficiency)"]
-        if chip.gpuCores > 0 { parts.append("\(chip.gpuCores)-core GPU") }
-        parts.append("\(SystemFormat.memory(chip.memory)) unified memory")
+        var parts = ["\(chip.name) with \(chip.performance) performance and \(chip.efficiency) efficiency cores"]
+        if chip.efficiency == 0 { parts = ["\(chip.name) with \(chip.cores) cores"] }
+        if chip.gpuCores > 0 { parts.append("\(chip.gpuCores) GPU cores") }
+        parts.append("\(SystemFormat.memory(chip.memory)) of memory")
         return parts.joined(separator: ", ")
     }
 }
 
-/// Where the watts go, one row per block, and the whole Mac on top.
+/// Where the watts go: the chip's blocks, the rest of it, the rest of the Mac.
 private struct PowerPanel: View {
     @Environment(\.palette) private var palette
     let sample: SystemSample
 
-    var body: some View {
+    private struct Part: Identifiable {
+        let id: String
+        let watts: Double
+        let color: Color
+        var about = false
+        var help = ""
+    }
+
+    private var parts: [Part] {
         let p = sample.power
-        let blocks: [(String, Double, Color)] = [
-            ("CPU", p.cpu, palette.brand.color), ("GPU", p.gpu, palette.brand.opacity(0.6).color),
-            ("Neural Engine", p.ane, palette.brand.opacity(0.35).color), ("Memory", p.dram, palette.ink3.color),
-        ]
-        let rest = max(0, p.total - p.chip)
+        var parts: [Part] = []
+        // Zero CPU watts only means nobody said.
+        if p.cpu > 0 {
+            parts.append(Part(id: "CPU", watts: p.cpu, color: palette.brand.color, about: p.cpuEstimated,
+                              help: p.cpuEstimated ? "Added up from every process: this version of macOS doesn't report the CPU's total" : ""))
+        }
+        parts.append(Part(id: "GPU", watts: p.gpu, color: palette.brand.opacity(0.6).color))
+        if p.ane > 0 { parts.append(Part(id: "Neural Engine", watts: p.ane, color: palette.brand.opacity(0.35).color)) }
+        if p.dram > 0 { parts.append(Part(id: "Memory", watts: p.dram, color: palette.ink2.color)) }
+        if p.soc > 0 {
+            parts.append(Part(id: "Rest of the chip", watts: p.restOfChip, color: palette.ink3.color,
+                              help: "Memory, its controllers and the other engines"))
+        }
+        if p.system > 0 {
+            parts.append(Part(id: "Rest of the Mac", watts: p.restOfMac, color: palette.ink4.color, help: "Display, SSD, radios and fans"))
+        }
+        return parts
+    }
+
+    var body: some View {
+        let total = sample.power.total
         VStack(alignment: .leading, spacing: Space.md) {
-            PanelHeading(title: "Power", value: SystemFormat.watts(p.total))
-            StackedBar(parts: blocks.map { .init(id: $0.0, value: $0.1, color: $0.2) }
-                + [.init(id: "rest", value: rest, color: palette.ink4.color)], total: p.total)
+            PanelHeading(title: "Power", value: total > 0 ? SystemFormat.watts(total) : "–")
+            StackedBar(parts: parts.map { .init(id: $0.id, value: $0.watts, color: $0.color, help: "\($0.id): \(SystemFormat.watts($0.watts))") },
+                       total: total, height: 10)
             VStack(spacing: 6) {
-                ForEach(blocks, id: \.0) { block in
-                    if unreported.contains(block.0) {
-                        FactRow(label: block.0, value: "Not reported", tone: .neutral, dot: block.2)
-                            .help("This version of macOS doesn't report this block's energy; it's counted in the rest.")
-                    } else {
-                        FactRow(label: block.0, value: SystemFormat.watts(block.1), dot: block.2)
-                    }
-                }
-                if p.system > 0 {
-                    FactRow(label: restLabel, value: SystemFormat.watts(rest), dot: palette.ink4.color)
+                ForEach(parts) { part in
+                    FactRow(label: part.id, value: (part.about ? "about " : "") + SystemFormat.watts(part.watts), dot: part.color)
+                        .help(part.help)
                 }
             }
-        }
-    }
-
-    private var unreported: [String] {
-        (sample.power.cpuReported ? [] : ["CPU"]) + (sample.power.dramReported ? [] : ["Memory"])
-    }
-
-    /// What the SMC's whole-Mac figure covers beyond the measured blocks.
-    private var restLabel: String {
-        switch unreported.count {
-        case 0: "Display, SSD and the rest"
-        case 1: "\(unreported[0]) and the rest"
-        default: "\(unreported[0]), \(unreported[1].lowercased()) and the rest"
         }
     }
 }
@@ -99,9 +105,8 @@ private struct BandwidthPanel: View {
 
     /// The same four rows every second, so nothing below jumps.
     private var rows: [(String, Double)] {
-        let traffic = sample.memTraffic
-        let main = Self.mainClients.map { client in (client, traffic.first { $0.client == client }?.bytes ?? 0) }
-        let other = traffic.filter { !Self.mainClients.contains($0.client) }.reduce(0) { $0 + $1.bytes }
+        let main = Self.mainClients.map { ($0, sample.traffic($0)) }
+        let other = sample.memTraffic.filter { !Self.mainClients.contains($0.client) }.reduce(0) { $0 + $1.bytes }
         return main + [("Other", other)]
     }
 
@@ -110,25 +115,19 @@ private struct BandwidthPanel: View {
         let peak = chip.flatMap { SystemFormat.peakBandwidth($0.name) }
         let top = max(1, rows.map(\.1).max() ?? 1)
         VStack(alignment: .leading, spacing: Space.md) {
-            PanelHeading(title: "Memory bandwidth", value: SystemFormat.bandwidth(total))
+            PanelHeading(title: "Memory traffic", value: SystemFormat.bandwidth(total))
+            Meter(value: total / 1e9 / (peak ?? max(total / 1e9, 1)), height: 10)
+                .help("\(SystemFormat.bandwidth(sample.memRead)) read, \(SystemFormat.bandwidth(sample.memWrite)) written")
             if let peak {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Meter(value: total / 1e9 / peak, height: 8)
-                    // Two lines, so a narrow column never breaks inside "GB/s".
-                    Group {
-                        Text("\(Int((total / 1e9 / peak * 100).rounded()))% of the chip's \(Int(peak)) GB/s peak")
-                        Text("\(SystemFormat.bandwidth(sample.memWrite)) of it writes")
-                    }
+                Text("\(Int((total / 1e9 / peak * 100).rounded()))% of the \(Int(peak)) GB/s it can move")
                     .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color).lineLimit(1)
-                }
             }
             VStack(spacing: 6) {
                 ForEach(rows, id: \.0) { client, bytes in
                     HStack(spacing: Space.sm) {
-                        Text(client).foregroundStyle(palette.ink2.color).frame(width: 88, alignment: .leading)
-                        Meter(value: bytes / top, tone: .brand)
-                            .opacity(0.75)
-                        Text(bytes >= 1e7 ? SystemFormat.bandwidth(bytes) : "–")
+                        Text(client).foregroundStyle(palette.ink2.color).frame(width: 56, alignment: .leading)
+                        Meter(value: bytes / top).opacity(0.75)
+                        Text(bytes >= 5e7 ? SystemFormat.bandwidth(bytes) : "–")
                             .foregroundStyle(palette.ink.color).monospacedDigit()
                             .frame(width: 72, alignment: .trailing)
                     }
@@ -146,65 +145,138 @@ private struct ThermalPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            PanelHeading(title: "Thermals", value: sample.thermal.title,
-                         tone: sample.thermal == .nominal ? nil : Tone.thermal(sample.thermal))
-            Text(sample.thermal == .nominal ? "No slowing down for heat." : "macOS is slowing the chip to keep it cool.")
-                .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            PanelHeading(title: "Heat", value: SystemFormat.celsius(sample.cpuPeak), tone: Tone.heat(sample.cpuPeak) == .neutral ? nil : Tone.heat(sample.cpuPeak))
+            HeatBar(low: sample.cpuTemp, high: sample.cpuPeak)
+            Text(sample.thermal == .nominal ? "Not slowing down for heat" : "macOS is slowing the chip to cool it")
+                .font(.ui(.xs)).foregroundStyle((sample.thermal == .nominal ? palette.ink3 : palette.warn).color).lineLimit(1)
             VStack(spacing: 6) {
-                FactRow(label: "CPU", value: SystemFormat.celsius(sample.cpuTemp))
-                FactRow(label: "GPU", value: SystemFormat.celsius(sample.gpuTemp))
+                FactRow(label: "CPU, average", value: SystemFormat.celsius(sample.cpuTemp))
+                FactRow(label: "GPU, average", value: SystemFormat.celsius(sample.gpuTemp))
                 ForEach(fans.indices, id: \.self) { i in
-                    FactRow(label: fans.count > 1 ? "Fan \(i + 1)" : "Fan", value: "\(Int(fans[i].rpm.rounded())) rpm")
+                    FactRow(label: fans.count > 1 ? "Fan \(i + 1)" : "Fan",
+                            value: fans[i].rpm < 1 ? "Resting" : "\(Int(fans[i].rpm.rounded()).formatted()) rpm")
+                        .help("\(Int((fans[i].share * 100).rounded()))% of its range")
                 }
             }
         }
+        .contentShape(.rect)
+        .contextMenu { Button("Show All Sensors") { AppModel.shared.open(.sensors) } }
     }
 }
 
-/// Ten minutes of each measure, its current value above it.
-private struct Timelines: View {
+/// A stretch of the heat scale, from an average to the hottest point.
+struct HeatBar: View {
     @Environment(\.palette) private var palette
-    let samples: [SystemSample]
+    let low: Double
+    let high: Double
+    var height: CGFloat = 10
 
     var body: some View {
-        let total = Double(samples.last?.memory.total ?? 0) / 1_073_741_824
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Last 10 minutes").font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Space.xxl, alignment: .top)],
-                      alignment: .leading, spacing: Space.xl) {
-                Timeline(label: "CPU", values: samples.map(\.cpu), max: 100) { "\(Int($0.rounded()))%" }
-                Timeline(label: "GPU", values: samples.map(\.gpu), max: 100) { "\(Int($0.rounded()))%" }
-                Timeline(label: "Power", values: samples.map(\.power.total)) { SystemFormat.watts($0) }
-                Timeline(label: "CPU temperature", values: samples.map(\.cpuTemp), max: 110) { "\(Int($0.rounded()))°C" }
-                Timeline(label: "Memory used", values: samples.map { Double($0.memory.used) / 1_073_741_824 },
-                         max: total > 0 ? total : nil) { String(format: "%.1f GB", $0) }
-                Timeline(label: "Memory bandwidth", values: samples.map { $0.memoryBandwidth / 1e9 }) { String(format: "%.1f GB/s", $0) }
-                Timeline(label: "Disk", values: samples.map { $0.diskRead + $0.diskWrite }) { SystemFormat.rate($0) }
+        GeometryReader { geo in
+            let a = HeatScale.share(low) * geo.size.width, b = HeatScale.share(high) * geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.fill.color)
+                Capsule()
+                    .fill(LinearGradient(colors: stride(from: 30.0, through: 105, by: 15).map { HeatScale.color($0, palette).color },
+                                         startPoint: .leading, endPoint: .trailing))
+                    .mask(alignment: .leading) { Capsule().frame(width: max(b, height)) }
+                if b - a > 3 {
+                    Rectangle().fill(palette.surface.color).frame(width: 2).offset(x: a)
+                }
             }
         }
+        .frame(height: height)
+        .help("\(Int(low.rounded()))°C on average, \(Int(high.rounded()))°C at the hottest point")
+        .accessibilityHidden(true)
+    }
+}
+
+/// Ten minutes of each measure. Point at any of them and all show that
+/// moment.
+private struct Timelines: View {
+    @Environment(\.palette) private var palette
+    let model: SystemModel
+    /// Seconds before the newest reading.
+    @State private var moment: Double?
+
+    var body: some View {
+        let total = Double(model.latest?.memory.total ?? 0) / 1_073_741_824
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Last 10 minutes").font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color)
+                Spacer()
+                if let moment {
+                    Text(Self.ago(moment)).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Space.xxl, alignment: .top)],
+                      alignment: .leading, spacing: Space.xl) {
+                timeline("CPU", model.series { $0.cpu }, max: 100) { "\(Int($0.rounded()))%" }
+                timeline("GPU", model.series(.chip) { $0.gpu }, max: 100) { "\(Int($0.rounded()))%" }
+                timeline("Power", model.series(.power) { $0.power.total }) { SystemFormat.watts($0) }
+                timeline("CPU temperature", model.series(.heat) { $0.cpuTemp }, max: 110) { "\(Int($0.rounded()))°C" }
+                timeline("Memory used", model.series { Double($0.memory.used) / 1_073_741_824 }, max: total > 0 ? total : nil) {
+                    String(format: "%.1f GB", $0)
+                }
+                timeline("Memory traffic", model.series(.chip) { $0.memoryBandwidth }) { SystemFormat.bandwidth($0) }
+                timeline("Disk", model.series { $0.diskRead + $0.diskWrite }) { SystemFormat.rate($0) }
+                timeline("Network", model.series { $0.network.bytesIn + $0.network.bytesOut }) { SystemFormat.rate($0) }
+            }
+        }
+    }
+
+    private func timeline(_ label: String, _ points: [ChartPoint], max: Double? = nil, _ format: @escaping (Double) -> String) -> some View {
+        Timeline(label: label, points: points, max: max, format: format, moment: $moment)
+    }
+
+    private static func ago(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded())
+        return s < 60 ? "\(s) s ago" : "\(s / 60) min \(s % 60) s ago"
     }
 }
 
 private struct Timeline: View {
     @Environment(\.palette) private var palette
     let label: String
-    let values: [Double]
+    let points: [ChartPoint]
     var max: Double?
     let format: (Double) -> String
+    @Binding var moment: Double?
+
+    /// The reading shown: the one under the pointer, else the newest.
+    private var shown: ChartPoint? {
+        guard let moment else { return points.last }
+        return points.min { abs($0.age - moment) < abs($1.age - moment) }.flatMap { abs($0.age - moment) < 5 ? $0 : nil }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(label).foregroundStyle(palette.ink3.color).lineLimit(1)
                 Spacer(minLength: Space.sm)
-                Text(values.last.map(format) ?? "–").foregroundStyle(palette.ink.color).monospacedDigit()
+                Text(shown.map { format($0.value) } ?? "–").foregroundStyle(palette.ink.color).monospacedDigit()
             }
             .font(.ui(.xs))
-            Sparkline(values: values, maxValue: max ?? Swift.max(1, values.max() ?? 1) * 1.15)
+            FlowChart(points: points, span: 600, maxValue: max ?? Swift.max(1, points.map(\.value).max() ?? 1) * 1.15,
+                      color: palette.brand, glides: false)
                 .frame(height: 48)
                 .overlay(alignment: .bottom) { Hairline() }
+                .overlay {
+                    GeometryReader { geo in
+                        if let moment {
+                            Rectangle().fill(palette.ink3.color).frame(width: 1)
+                                .offset(x: geo.size.width * (1 - moment / 600))
+                        }
+                        Color.clear.contentShape(.rect).onContinuousHover { phase in
+                            switch phase {
+                            case .active(let at): moment = min(Swift.max(600 * (1 - at.x / Swift.max(geo.size.width, 1)), 0), 600)
+                            case .ended: moment = nil
+                            }
+                        }
+                    }
+                }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label), \(values.last.map(format) ?? "no reading yet")")
+        .accessibilityLabel("\(label), \(points.last.map { format($0.value) } ?? "no reading yet")")
     }
 }

@@ -50,26 +50,49 @@ public struct PowerDraw: Sendable, Equatable {
     public var gpu: Double = 0
     public var ane: Double = 0
     public var dram: Double = 0
+    /// The whole chip as the SMC measures it (0 when it doesn't).
+    public var soc: Double = 0
     /// The whole Mac (0 when the SMC doesn't say).
     public var system: Double = 0
-    /// Whether the chip reports CPU energy at all. Some macOS releases
-    /// leave its CPU channels at zero; then CPU watts are unknown, not 0.
-    public var cpuReported = true
-    /// The same for memory (DRAM) energy.
-    public var dramReported = true
+    /// CPU watts summed from each process's own energy counter: macOS 27
+    /// leaves the chip's CPU channels at zero.
+    public var cpuEstimated = false
 
-    public init(cpu: Double = 0, gpu: Double = 0, ane: Double = 0, dram: Double = 0, system: Double = 0) {
+    public init(cpu: Double = 0, gpu: Double = 0, ane: Double = 0, dram: Double = 0, soc: Double = 0, system: Double = 0) {
         self.cpu = cpu
         self.gpu = gpu
         self.ane = ane
         self.dram = dram
+        self.soc = soc
         self.system = system
     }
 
-    /// The chip's blocks together.
-    public var chip: Double { cpu + gpu + ane + dram }
-    /// The larger of the SMC's whole-Mac figure and the chip's sum.
+    /// The chip's measured blocks together.
+    public var blocks: Double { cpu + gpu + ane + dram }
+    /// The whole chip.
+    public var chip: Double { max(soc, blocks) }
+    /// The larger of the SMC's whole-Mac figure and the chip.
     public var total: Double { max(system, chip) }
+    /// The chip beyond its measured blocks: memory, fabric, media engines.
+    public var restOfChip: Double { chip - blocks }
+    /// Beyond the chip: the display, SSD, radios and fans.
+    public var restOfMac: Double { total - chip }
+
+    /// Takes an estimated CPU figure, kept within what the chip as a whole
+    /// is measured to draw.
+    public mutating func estimate(cpu watts: Double) {
+        let room = soc > 0 ? max(soc - gpu - ane - dram, 0) : .infinity
+        cpu = min(max(watts, 0), room)
+        cpuEstimated = true
+    }
+
+    /// The CPU's watts when some processes can't be read: what the readable
+    /// ones used, scaled by how much of the CPU's time they were. nil when
+    /// too little was readable to say.
+    public static func cpuEstimate(watts: Double, readable: Double, machine: Double) -> Double? {
+        guard watts > 0, readable > 0 else { return nil }
+        return watts * min(max(machine / readable, 1), 4)
+    }
 }
 
 /// Who moved bytes through the memory controller.
@@ -140,6 +163,9 @@ public enum ThermalLevel: Int, Sendable, Comparable {
 /// One second of the machine.
 public struct SystemSample: Sendable, Equatable {
     public var time: Date
+    /// What was read; the rest is zero because nobody asked, not because
+    /// it is zero.
+    public var parts: SystemMonitor.Parts
     /// Average of every core, 0–100.
     public var cpu: Double
     public var cores: [CoreLoad]
@@ -148,8 +174,12 @@ public struct SystemSample: Sendable, Equatable {
     public var gpu: Double
     public var gpuMHz: Int
     public var power: PowerDraw
+    /// Average over the CPU's sensors, and its hottest point.
     public var cpuTemp: Double
+    public var cpuPeak: Double
     public var gpuTemp: Double
+    /// The same heat by place on the chip (cores, GPU).
+    public var heat: [SensorGroup]
     public var memory: MemoryState
     /// Disk bytes per second.
     public var diskRead: Double
@@ -167,13 +197,14 @@ public struct SystemSample: Sendable, Equatable {
     /// Charge and charging, nil on a Mac without a battery.
     public var battery: BatteryState?
 
-    public init(time: Date = .now, cpu: Double = 0, cores: [CoreLoad] = [], clusters: [ClusterLoad] = [],
-                gpu: Double = 0, gpuMHz: Int = 0, power: PowerDraw = .init(), cpuTemp: Double = 0,
-                gpuTemp: Double = 0, memory: MemoryState = .init(), diskRead: Double = 0, diskWrite: Double = 0,
+    public init(time: Date = .now, parts: SystemMonitor.Parts = .all, cpu: Double = 0, cores: [CoreLoad] = [], clusters: [ClusterLoad] = [],
+                gpu: Double = 0, gpuMHz: Int = 0, power: PowerDraw = .init(), cpuTemp: Double = 0, cpuPeak: Double = 0,
+                gpuTemp: Double = 0, heat: [SensorGroup] = [], memory: MemoryState = .init(), diskRead: Double = 0, diskWrite: Double = 0,
                 memRead: Double = 0, memWrite: Double = 0, memTraffic: [MemoryTraffic] = [], fanRPM: [Double] = [],
                 thermal: ThermalLevel = .nominal, network: NetworkRate = .init(), disk: DiskSpace? = nil,
                 battery: BatteryState? = nil) {
         self.time = time
+        self.parts = parts
         self.cpu = cpu
         self.cores = cores
         self.clusters = clusters
@@ -181,7 +212,9 @@ public struct SystemSample: Sendable, Equatable {
         self.gpuMHz = gpuMHz
         self.power = power
         self.cpuTemp = cpuTemp
+        self.cpuPeak = max(cpuPeak, cpuTemp)
         self.gpuTemp = gpuTemp
+        self.heat = heat
         self.memory = memory
         self.diskRead = diskRead
         self.diskWrite = diskWrite
@@ -196,23 +229,9 @@ public struct SystemSample: Sendable, Equatable {
     }
 
     public var memoryBandwidth: Double { memRead + memWrite }
-}
 
-/// A temperature sensor.
-public struct Sensor: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Sendable, CaseIterable {
-        case cpu, gpu, soc, memory, storage, battery, other
-    }
-    public var name: String
-    public var kind: Kind
-    public var celsius: Double
-    public var id: String { name }
-
-    public init(name: String, kind: Kind, celsius: Double) {
-        self.name = name
-        self.kind = kind
-        self.celsius = celsius
-    }
+    /// Bytes per second one client moves (`Neural Engine`, `Media`).
+    public func traffic(_ client: String) -> Double { memTraffic.first { $0.client == client }?.bytes ?? 0 }
 }
 
 public struct Fan: Sendable, Equatable {
@@ -256,7 +275,7 @@ public struct BatteryState: Sendable, Equatable {
     }
 }
 
-/// What changes slowly: every sensor, fan limits, the battery's detail.
+/// What changes slowly: the sensors, fan limits, the battery's detail.
 public struct SystemDetail: Sendable, Equatable {
     public var sensors: [Sensor] = []
     public var fans: [Fan] = []

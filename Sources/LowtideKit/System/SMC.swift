@@ -9,6 +9,8 @@ import IOKit
 /// the C offsets spelled out.
 final class SMC {
     private let connection: io_connect_t
+    /// Each key's size and type never change: asked once, not every second.
+    private var infos: [String: (size: Int, type: UInt32)] = [:]
 
     private enum Offset {
         static let key = 0
@@ -63,11 +65,14 @@ final class SMC {
 
     /// A key's size and type.
     private func info(_ key: String) -> (size: Int, type: UInt32)? {
+        if let known = infos[key] { return known }
         var input = [UInt8](repeating: 0, count: Offset.size)
         Self.put(Self.fourCC(key), at: Offset.key, in: &input)
         input[Offset.data8] = Command.readKeyInfo.rawValue
         guard let out = call(input) else { return nil }
-        return (Int(Self.get(at: Offset.dataSize, in: out)), Self.get(at: Offset.dataType, in: out))
+        let info = (size: Int(Self.get(at: Offset.dataSize, in: out)), type: Self.get(at: Offset.dataType, in: out))
+        infos[key] = info
+        return info
     }
 
     /// A key's value as a number (`flt `, `ui8 `, `ui16`, `ui32`).
@@ -116,12 +121,7 @@ final class SMC {
     }
 
     func temperatures(_ keys: [String]) -> [Sensor] {
-        keys.compactMap { key -> Sensor? in
-            guard let celsius = read(key), (10..<130).contains(celsius) else { return nil }
-            let (kind, label) = SensorNames.smc(key)
-            return Sensor(name: "\(label) · \(key)", kind: kind, celsius: celsius)
-        }
-        .sorted { ($0.kind.order, $0.name) < ($1.kind.order, $1.name) }
+        SensorNames.sensors(keys.compactMap { key in read(key).map { (key, $0) } })
     }
 
     func fans() -> [Fan] {
@@ -134,64 +134,8 @@ final class SMC {
 
     /// The whole Mac's draw in watts.
     func systemPower() -> Double? { read("PSTR") }
-}
 
-extension Sensor.Kind {
-    /// Groups in the order the Sensors page lists them.
-    var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
-}
-
-/// What a sensor measures, from its SMC key or HID product name.
-enum SensorNames {
-    /// An SMC temperature key's kind and a readable label, by its prefix.
-    static func smc(_ key: String) -> (Sensor.Kind, String) {
-        let chars = Array(key)
-        let c1 = chars.count > 1 ? chars[1] : " "
-        let c2 = chars.count > 2 ? chars[2] : " "
-        switch (c1, c2) {
-        case ("C", "M"), ("C", "D"): return (.cpu, "CPU die")
-        case ("P", _): return (.soc, "SoC package")
-        case ("R", _), ("g", _): return (.gpu, "GPU")
-        case ("p", _), ("f", _): return (.cpu, "Performance core")
-        case ("e", _): return (.cpu, "Efficiency core")
-        case ("C", _), ("c", _): return (.cpu, "CPU core")
-        case ("m", _), ("M", _): return (.memory, "Memory")
-        case ("s", _), ("S", _), ("H", _), ("N", _): return (.storage, "SSD")
-        case ("a", _), ("A", _), ("F", _): return (.other, "Airflow")
-        // TB0T, TB1T…: the battery cells.
-        case ("B", _): return (.battery, "Battery")
-        case ("b", _): return (.other, "Board")
-        case ("V", _): return (.other, "Power regulator")
-        case ("T", _), ("I", _): return (.other, "Thunderbolt")
-        case ("w", _), ("W", _): return (.other, "Wireless")
-        case ("D", _), ("d", _), ("L", _): return (.other, "Display")
-        default: return (.other, "Sensor")
-        }
-    }
-
-    /// A HID sensor hub product name's kind.
-    static func hidKind(_ label: String) -> Sensor.Kind {
-        let l = label.lowercased()
-        if l.contains("pacc") || l.contains("eacc") || l.contains("cpu") { return .cpu }
-        if l.contains("gpu") { return .gpu }
-        if l.contains("nand") || l.contains("ssd") { return .storage }
-        if l.contains("gas gauge") || l.contains("battery") { return .battery }
-        if l.contains("tdie") || l.contains("soc") || l.contains("pmu") { return .soc }
-        if l.contains("dram") || l.contains("mem") { return .memory }
-        return .other
-    }
-
-    /// `pACC MTR Temp Sensor3` reads as "Performance cores 3".
-    static func hidName(_ label: String) -> String {
-        let digits = String(label.reversed().prefix { $0.isNumber }.reversed())
-        func with(_ base: String) -> String { digits.isEmpty ? base : "\(base) \(digits)" }
-        let l = label.lowercased()
-        if l.hasPrefix("pacc") { return with("Performance cores") }
-        if l.hasPrefix("eacc") { return with("Efficiency cores") }
-        if l.hasPrefix("gpu") { return with("GPU") }
-        if l.hasPrefix("nand") { return "SSD" }
-        if l.contains("gas gauge") { return "Battery" }
-        if l.contains("tdie") { return with("SoC die") }
-        return label
-    }
+    /// What the chip sends into its heat pipe, in watts: CPU, GPU, memory
+    /// controllers and all. Absent on some Macs.
+    func chipPower() -> Double? { read("PHPC") }
 }

@@ -18,6 +18,16 @@ public enum WidgetMetric: String, Codable, Sendable, CaseIterable {
         }
     }
 
+    /// What the monitor has to read for it, beyond what every reading has.
+    public var parts: SystemMonitor.Parts {
+        switch self {
+        case .cpu, .memory, .network, .disk, .battery: []
+        case .gpu: .chip
+        case .temperature, .fans: .heat
+        case .power: .power
+        }
+    }
+
     /// What it can look like; the first is its default.
     public var styles: [WidgetStyle] {
         switch self {
@@ -45,13 +55,13 @@ public enum WidgetStyle: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// How the strip colours its data.
+/// How the strip colors its data.
 public enum WidgetColor: String, Codable, Sendable, CaseIterable {
     /// A template image, tinted by macOS like every other menu-bar item.
     case mono
     /// Each value by its own level: green when calm, amber, then red.
     case load
-    /// One colour per metric.
+    /// One color per metric.
     case accent
 
     public var label: String {
@@ -66,7 +76,7 @@ public enum WidgetColor: String, Codable, Sendable, CaseIterable {
         switch self {
         case .mono: "Tinted by macOS like every menu-bar item"
         case .load: "Each value by its level: green, amber, red"
-        case .accent: "One colour per metric"
+        case .accent: "One color per metric"
         }
     }
 }
@@ -127,6 +137,10 @@ public struct WidgetReadings: Sendable, Equatable {
     public var fanRPM: Double?
     /// The busiest fan's share of its top speed.
     public var fanShare: Double = 0
+    /// The battery and fans were asked about: a missing one doesn't exist.
+    /// Until then its widget holds its place, so the strip never changes
+    /// width while it starts.
+    public var hardwareKnown = false
 
     public init() {}
 
@@ -134,7 +148,9 @@ public struct WidgetReadings: Sendable, Equatable {
         a.cpu == b.cpu && a.cores == b.cores && a.gpu == b.gpu && a.memory == b.memory && a.rateIn == b.rateIn
             && a.rateOut == b.rateOut && a.disk == b.disk && a.battery?.percent == b.battery?.percent
             && a.battery?.charging == b.battery?.charging && a.cpuTemp == b.cpuTemp && a.systemWatts == b.systemWatts
-            && a.fanRPM == b.fanRPM && a.cpuHistory == b.cpuHistory && a.inHistory == b.inHistory
+            && a.fanRPM == b.fanRPM && a.fanShare == b.fanShare && a.memoryPressure == b.memoryPressure
+            && a.cpuHistory == b.cpuHistory && a.gpuHistory == b.gpuHistory && a.memoryHistory == b.memoryHistory
+            && a.inHistory == b.inHistory && a.outHistory == b.outHistory && a.hardwareKnown == b.hardwareKnown
     }
 
     /// Readings from the monitor's recent samples (oldest first) and detail.
@@ -162,6 +178,7 @@ public struct WidgetReadings: Sendable, Equatable {
             rateOut = last.network.bytesOut
             disk = last.disk?.usedShare
             if let fans = last.fanRPM.max() { fanRPM = fans }
+            hardwareKnown = detail != nil
         }
         if let b = detail?.battery ?? samples.last?.battery { battery = (b.percent, b.charging) }
         if let fans = detail?.fans, !fans.isEmpty {
@@ -244,7 +261,8 @@ public enum WidgetText {
         if bytes < 999_500 { return "\(Int((bytes / 1e3).rounded())) KB/s" }
         if bytes < 9.95e6 { return String(format: "%.1f MB/s", bytes / 1e6) }
         if bytes < 999.5e6 { return "\(Int((bytes / 1e6).rounded())) MB/s" }
-        return String(format: "%.1f GB/s", bytes / 1e9)
+        if bytes < 9.95e9 { return String(format: "%.1f GB/s", bytes / 1e9) }
+        return "\(Int(min(bytes / 1e9, 999).rounded())) GB/s"
     }
 
     public static func celsius(_ c: Double) -> String { c <= 0 ? "–" : "\(Int(min(c, 199).rounded()))°" }
@@ -265,23 +283,25 @@ public func widgetPiece(_ metric: WidgetMetric, _ style: WidgetStyle, _ r: Widge
     case .gpu: (label, level, history) = ("GPU", r.gpu, r.gpuHistory)
     case .memory: (label, level, history) = ("RAM", r.memory, r.memoryHistory)
     // Free space moves too slowly to chart.
-    case .disk:
-        guard let disk = r.disk else { return nil }
-        (label, level, history) = ("SSD", disk, nil)
+    case .disk: (label, level, history) = ("SSD", r.disk ?? 0, nil)
     case .network:
         let peak = max(10_000, (r.inHistory + r.outHistory).max() ?? 0)
         return style == .chart
             ? .traffic(down: WidgetLayout.scaled(r.inHistory, max: peak), up: WidgetLayout.scaled(r.outHistory, max: peak))
             : .speed(up: WidgetText.rate(r.rateOut), down: WidgetText.rate(r.rateIn))
     case .battery:
-        guard let battery = r.battery else { return nil }
+        guard let battery = r.battery else {
+            return r.hardwareKnown ? nil : .battery(level: 0, charging: false, text: "–")
+        }
         return .battery(level: battery.percent / 100, charging: battery.charging, text: WidgetText.percent(battery.percent / 100))
     case .temperature:
         return .value(label: "TEMP", value: WidgetText.celsius(r.cpuTemp), widest: ["188°"], level: r.cpuTemp)
     case .power:
         return .value(label: "POWER", value: WidgetText.watts(r.systemWatts), widest: ["888 W", "8.8 W"], level: r.systemWatts)
     case .fans:
-        guard let rpm = r.fanRPM else { return nil }
+        guard let rpm = r.fanRPM else {
+            return r.hardwareKnown ? nil : .value(label: "FAN", value: "–", widest: ["8888"], level: 0)
+        }
         return .value(label: "FAN", value: WidgetText.rpm(rpm), widest: ["8888"], level: r.fanShare)
     }
     switch style {
@@ -289,13 +309,16 @@ public func widgetPiece(_ metric: WidgetMetric, _ style: WidgetStyle, _ r: Widge
     case .cores where metric == .cpu && !r.cores.isEmpty: return .bars(label: label, levels: r.cores, split: r.efficiency)
     case .chart where history != nil: return .chart(label: label, series: history ?? [])
     case .ring: return .ring(label: label, level: level)
-    default: return .value(label: label, value: WidgetText.percent(level), widest: WidgetText.percents, level: level)
+    default:
+        // Every Mac has a disk; its free space takes a moment to count.
+        let text = metric == .disk && r.disk == nil ? "–" : WidgetText.percent(level)
+        return .value(label: label, value: text, widest: WidgetText.percents, level: level)
     }
 }
 
-// MARK: Colour
+// MARK: Color
 
-/// One colour in two tunings: lighter for a dark menu bar, deeper for a
+/// One color in two tunings: lighter for a dark menu bar, deeper for a
 /// light one, so it reads on both.
 public struct WidgetSwatch: Equatable, Sendable {
     public let dark: [UInt8]
@@ -323,7 +346,13 @@ public struct WidgetSwatch: Equatable, Sendable {
 public struct WidgetScale: Equatable, Sendable {
     public var calm: Double
     public var hot: Double
-    public var floor: Double = 0
+    public var floor: Double
+
+    public init(calm: Double, hot: Double, floor: Double = 0) {
+        self.calm = calm
+        self.hot = hot
+        self.floor = floor
+    }
 
     /// 0 calm … 1 hot.
     public func heat(_ value: Double) -> Double {
@@ -353,13 +382,13 @@ public func widgetRamp(_ heat: Double, dark: Bool) -> [UInt8] {
         : lerp(WidgetSwatch.amber.on(dark: dark), WidgetSwatch.red.on(dark: dark), t - 1)
 }
 
-/// How a widget colours its data; labels, tracks and baselines stay ink.
+/// How a widget colors its data; labels, tracks and baselines stay ink.
 public enum WidgetTone: Equatable, Sendable {
     case ink
     case solid(WidgetSwatch)
     case scale(WidgetScale)
 
-    /// The colour for `value`; nil is the ink.
+    /// The color for `value`; nil is the ink.
     func color(_ value: Double, dark: Bool) -> [UInt8]? {
         switch self {
         case .ink: nil
@@ -391,7 +420,7 @@ public func widgetTone(_ metric: WidgetMetric, _ mode: WidgetColor, _ r: WidgetR
     }
     if mode == .mono { return .ink }
     if metric == .battery, r.battery?.charging == true { return .solid(.green) }
-    // A battery's and a temperature's colour is their state in any preset.
+    // A battery's and a temperature's color is their state in any preset.
     if metric == .battery || metric == .temperature { return .scale(level ?? .usage) }
     if mode == .load {
         if let level { return .scale(level) }

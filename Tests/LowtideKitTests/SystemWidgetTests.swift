@@ -12,6 +12,7 @@ import Testing
         #expect(WidgetText.rate(9_960_000) == "10 MB/s")
         #expect(WidgetText.rate(48_000_000) == "48 MB/s")
         #expect(WidgetText.rate(1_100_000_000) == "1.1 GB/s")
+        #expect(WidgetText.rate(12_400_000_000) == "12 GB/s")
     }
 
     @Test func valuesFormatAndClamp() {
@@ -50,10 +51,10 @@ import Testing
     }
 
     @Test func missingHardwareHidesItsWidget() {
-        let r = WidgetReadings()
+        var r = WidgetReadings()
+        r.hardwareKnown = true
         #expect(widgetPiece(.battery, .value, r) == nil)
         #expect(widgetPiece(.fans, .value, r) == nil)
-        #expect(widgetPiece(.disk, .value, r) == nil)
         if case .value = widgetPiece(.cpu, .cores, r) {} else { Issue.record("cores without cores falls back to a value") }
     }
 
@@ -70,8 +71,23 @@ import Testing
         #expect(bitmap.height == 36)
         #expect(bitmap.template)
         #expect(stride(from: 3, to: bitmap.rgba.count, by: 4).contains { bitmap.rgba[$0] > 0 })
-        // A template is black: macOS supplies the colour.
+        // A template is black: macOS supplies the color.
         #expect(stride(from: 0, to: bitmap.rgba.count, by: 4).allSatisfy { bitmap.rgba[$0] == 0 && bitmap.rgba[$0 + 1] == 0 && bitmap.rgba[$0 + 2] == 0 })
+    }
+
+    /// The strip used to grow as the battery, fans and disk were first read,
+    /// pushing the rest of the menu bar about.
+    @Test func widgetsHoldTheirPlaceBeforeTheFirstReading() throws {
+        var later = WidgetReadings()
+        later.hardwareKnown = true
+        later.disk = 0.5; later.battery = (100, true); later.fanRPM = 5300; later.cpuTemp = 88; later.systemWatts = 140
+        for metric in WidgetMetric.allCases {
+            for style in metric.styles where style != .cores {
+                let before = try #require(widgetPiece(metric, style, WidgetReadings()), "\(metric)")
+                let after = try #require(widgetPiece(metric, style, later), "\(metric)")
+                #expect(WidgetRenderer.width(of: before) == WidgetRenderer.width(of: after), "\(metric) \(style)")
+            }
+        }
     }
 
     @Test func everyPieceDraws() throws {

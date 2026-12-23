@@ -27,6 +27,18 @@ final class PowerSampler {
     private let channels: CFMutableDictionary
     private var previous: (sample: CFDictionary, at: ContinuousClock.Instant)?
     private let tables: FrequencyTables
+    /// What each channel is, in the subscription's order. Reading a name
+    /// allocates a string, and there are hundreds: done once.
+    private var roles: [Role] = []
+
+    private enum Role {
+        case energy(name: String, unit: String)
+        case core(name: String, states: [String])
+        case cluster(name: String, states: [String])
+        case gpu(states: [String])
+        case traffic(name: String)
+        case none
+    }
 
     init?() {
         guard let api = IOReportAPI.shared,
@@ -42,6 +54,11 @@ final class PowerSampler {
             }
         }
         guard let channels = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, energy) else { return nil }
+        // Only the channels that are read: the groups list several hundred.
+        let all = (channels as NSMutableDictionary)["IOReportChannels"] as? [NSDictionary] ?? []
+        (channels as NSMutableDictionary)["IOReportChannels"] = all.filter { item in
+            if case .none = Self.role(item as CFDictionary, api) { false } else { true }
+        }
         var subscribed: Unmanaged<CFMutableDictionary>?
         guard let subscription = api.createSubscription(nil, channels, &subscribed, 0, nil) else { return nil }
         subscribed?.release()
@@ -70,39 +87,54 @@ final class PowerSampler {
         return parse(delta, seconds: seconds)
     }
 
+    /// What a channel is; its states' names come later, from a sample.
+    private static func role(_ channel: CFDictionary, _ api: IOReportAPI) -> Role {
+        let name = api.string(api.channelName(channel))
+        switch api.string(api.channelGroup(channel)) {
+        case "Energy Model":
+            return EnergyTotals.block(name) == nil ? .none : .energy(name: name, unit: api.string(api.unitLabel(channel)))
+        case "CPU Stats":
+            return api.string(api.channelSubGroup(channel)) == "CPU Core Performance States"
+                ? .core(name: name, states: []) : .cluster(name: name, states: [])
+        case "GPU Stats": return name == "GPUPH" ? .gpu(states: []) : .none
+        case "AMC Stats": return IOReportMath.isTraffic(name) ? .traffic(name: name) : .none
+        default: return .none
+        }
+    }
+
+    private func learn(_ items: [NSDictionary]) {
+        roles = items.map { item in
+            let channel = item as CFDictionary
+            let states = (0..<max(api.stateCount(channel), 0)).map { api.string(api.stateName(channel, $0)) }
+            return switch Self.role(channel, api) {
+            case .core(let name, _): .core(name: name, states: states)
+            case .cluster(let name, _): .cluster(name: name, states: states)
+            case .gpu: .gpu(states: states)
+            case let other: other
+            }
+        }
+    }
+
     private func parse(_ delta: CFDictionary, seconds: Double) -> Reading {
         var out = Reading()
         guard let items = (delta as NSDictionary)["IOReportChannels"] as? [NSDictionary] else { return out }
+        if roles.count != items.count { learn(items) }
         var energy = EnergyTotals()
-        for item in items {
+        for (item, role) in zip(items, roles) {
             let channel = item as CFDictionary
-            let group = api.string(api.channelGroup(channel))
-            switch group {
-            case "Energy Model":
-                let value = api.integerValue(channel, 0)
-                let unit = api.string(api.unitLabel(channel))
-                energy.add(name: api.string(api.channelName(channel)), watts: IOReportMath.watts(value, unit: unit, seconds: seconds))
-            case "CPU Stats":
-                let name = api.string(api.channelName(channel))
-                let table = name.hasPrefix("E") || name.contains("ECPU") ? tables.ecpu : tables.pcpu
-                let (active, mhz) = IOReportMath.residency(states(channel), table: table, byVoltage: true)
-                let load = ClusterLoad(name: name, active: active, mhz: mhz)
-                if api.string(api.channelSubGroup(channel)) == "CPU Core Performance States" {
-                    out.cores.append(load)
-                } else {
-                    out.clusters.append(load)
-                }
-            case "GPU Stats":
-                guard api.string(api.channelName(channel)) == "GPUPH" else { continue }
-                let (active, mhz) = IOReportMath.residency(states(channel), table: tables.gpu, byVoltage: false)
-                out.gpuActive = active
-                out.gpuMHz = mhz
-            case "AMC Stats":
+            switch role {
+            case .energy(let name, let unit):
+                energy.add(name: name, watts: IOReportMath.watts(api.integerValue(channel, 0), unit: unit, seconds: seconds))
+            case .core(let name, let states):
+                out.cores.append(load(channel, name, states))
+            case .cluster(let name, let states):
+                out.clusters.append(load(channel, name, states))
+            case .gpu(let states):
+                (out.gpuActive, out.gpuMHz) = IOReportMath.residency(times(channel, states), table: tables.gpu, byVoltage: false)
+            case .traffic(let name):
                 let bytes = api.integerValue(channel, 0)
-                guard bytes > 0 else { continue }
-                IOReportMath.addTraffic(name: api.string(api.channelName(channel)), rate: Double(bytes) / seconds, to: &out)
-            default:
-                continue
+                if bytes > 0 { IOReportMath.addTraffic(name: name, rate: Double(bytes) / seconds, to: &out) }
+            case .none: continue
             }
         }
         out.power = energy.power
@@ -110,10 +142,14 @@ final class PowerSampler {
         return out
     }
 
-    private func states(_ channel: CFDictionary) -> [(name: String, time: Int64)] {
-        let count = api.stateCount(channel)
-        guard count > 0 else { return [] }
-        return (0..<count).map { (api.string(api.stateName(channel, $0)), api.stateResidency(channel, $0)) }
+    private func load(_ channel: CFDictionary, _ name: String, _ states: [String]) -> ClusterLoad {
+        let table = name.hasPrefix("E") || name.contains("ECPU") ? tables.ecpu : tables.pcpu
+        let (active, mhz) = IOReportMath.residency(times(channel, states), table: table, byVoltage: true)
+        return ClusterLoad(name: name, active: active, mhz: mhz)
+    }
+
+    private func times(_ channel: CFDictionary, _ states: [String]) -> [(name: String, time: Int64)] {
+        states.enumerated().map { ($1, api.stateResidency(channel, Int32($0))) }
     }
 }
 
@@ -125,17 +161,26 @@ struct EnergyTotals {
     /// The per-cluster CPU channels, when it doesn't.
     private var cpuTyped: Double = 0
 
+    enum Block { case cpuTotal, cpuPart, gpu, ane, dram }
+
+    /// The block a channel counts for; nil for the many that overlap others.
+    static func block(_ name: String) -> Block? {
+        if name == "CPU Energy" || (name.hasPrefix("DIE_") && name.hasSuffix("CPU Energy")) { return .cpuTotal }
+        if name.hasSuffix("CPU Energy") || name.hasSuffix("_CPU") { return .cpuPart }
+        if name == "GPU Energy" || name == "GPU" { return .gpu }
+        if name.hasPrefix("ANE") { return .ane }
+        if name.hasPrefix("DRAM") { return .dram }
+        return nil
+    }
+
     mutating func add(name: String, watts: Double) {
-        if name == "CPU Energy" || (name.hasPrefix("DIE_") && name.hasSuffix("CPU Energy")) {
-            cpuTotal += watts
-        } else if name.hasSuffix("CPU Energy") || name.hasSuffix("_CPU") {
-            cpuTyped += watts
-        } else if name == "GPU Energy" || name == "GPU" {
-            power.gpu += watts
-        } else if name.hasPrefix("ANE") {
-            power.ane += watts
-        } else if name.hasPrefix("DRAM") {
-            power.dram += watts
+        switch Self.block(name) {
+        case .cpuTotal: cpuTotal += watts
+        case .cpuPart: cpuTyped += watts
+        case .gpu: power.gpu += watts
+        case .ane: power.ane += watts
+        case .dram: power.dram += watts
+        case nil: break
         }
         power.cpu = cpuTotal > 0 ? cpuTotal : cpuTyped
     }
@@ -187,6 +232,8 @@ enum IOReportMath {
         if ["ISP", "AVE", "AVD", "PRORES"].contains(where: name.hasPrefix) { return "Media" }
         return "I/O"
     }
+
+    static func isTraffic(_ name: String) -> Bool { name.hasSuffix("DCS RD") || name.hasSuffix("DCS WR") }
 
     static func addTraffic(name: String, rate: Double, to out: inout PowerSampler.Reading) {
         switch name {

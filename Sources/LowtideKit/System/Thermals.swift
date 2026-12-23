@@ -49,8 +49,9 @@ final class HIDThermals {
             else { continue }
             let celsius = floatValue(event, Self.temperatureEvent << 16)
             // Freshly booted sensors can report a few degrees; not real.
-            guard (10..<130).contains(celsius) else { continue }
-            out.append(Sensor(name: SensorNames.hidName(label), kind: SensorNames.hidKind(label), celsius: celsius))
+            guard SensorNames.believable.contains(celsius) else { continue }
+            let name = SensorNames.hidName(label)
+            out.append(Sensor(id: name, name: name, place: SensorNames.hidPlace(label), celsius: celsius))
         }
         // Several hub services can share a product name: average them.
         var merged: [String: (Sensor, Int)] = [:]
@@ -58,11 +59,12 @@ final class HIDThermals {
             if let (seen, n) = merged[sensor.name] {
                 var avg = seen
                 avg.celsius = (seen.celsius * Double(n) + sensor.celsius) / Double(n + 1)
+                avg.peak = max(seen.peak, sensor.peak)
                 merged[sensor.name] = (avg, n + 1)
             } else {
                 merged[sensor.name] = (sensor, 1)
             }
         }
-        return merged.values.map(\.0).sorted { ($0.kind.order, $0.name) < ($1.kind.order, $1.name) }
+        return SensorNames.numbered(merged.values.map(\.0))
     }
 }

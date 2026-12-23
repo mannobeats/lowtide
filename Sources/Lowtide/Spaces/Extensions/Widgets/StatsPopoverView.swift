@@ -12,16 +12,19 @@ struct NetworkFacts {
 }
 
 /// The popover under the menu-bar widgets: a section for each kind of
-/// widget shown, coloured like its widgets in the strip.
+/// widget shown, colored like its widgets in the strip.
 struct StatsPopoverView: View {
     static let width: CGFloat = 320
-    /// Samples in each chart: a minute of the monitor.
-    static let minute = 60
-
     @Environment(\.palette) private var palette
     private var model = SystemModel.shared
     private var store = WidgetsStore.shared
     @State private var contentHeight: CGFloat = 0
+
+    /// What its sections read: the processes only for the CPU's.
+    static var feeds: SystemModel.Feeds {
+        let shown = WidgetsStore.shared.widgets.map { section($0.metric) }
+        return shown.isEmpty || shown.contains(.cpu) ? [.metrics, .processes] : .metrics
+    }
 
     enum Section: Hashable { case cpu, gpu, memory, network, disk, battery, sensors }
 
@@ -43,7 +46,7 @@ struct StatsPopoverView: View {
         return (ids.isEmpty ? [.cpu, .memory, .network] : ids).filter { seen.insert($0).inserted }
     }
 
-    /// Whether a section takes the strip's colours: like its widgets, or the
+    /// Whether a section takes the strip's colors: like its widgets, or the
     /// strip's preset for a section shown by default.
     private func tinted(_ section: Section) -> Bool {
         let own = store.widgets.filter { Self.section($0.metric) == section }
@@ -52,14 +55,13 @@ struct StatsPopoverView: View {
     }
 
     var body: some View {
-        let minute = Array(model.samples.suffix(Self.minute))
         VStack(spacing: 0) {
             header
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(Array(sections.enumerated()), id: \.element) { i, section in
                         if i > 0 { Hairline() }
-                        view(section, minute)
+                        view(section)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
@@ -81,16 +83,16 @@ struct StatsPopoverView: View {
     }
 
     private var header: some View {
-        HStack {
-            Text(model.chip?.name ?? "This Mac").font(.ui(.sm, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1)
+        HStack(alignment: .firstTextBaseline) {
+            Text(model.latest.map { SystemFormat.mood(thermal: $0.thermal, peak: $0.cpuPeak, cpu: $0.cpu, gpu: $0.gpu) } ?? "Reading…")
+                .font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1)
             Spacer()
-            if let chip = model.chip {
-                Text("\(chip.performance)P + \(chip.efficiency)E · \(SystemFormat.memory(chip.memory))")
-                    .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
+            if let watts = model.latest?.power.total, watts > 0 {
+                Text(SystemFormat.watts(watts)).font(.ui(.sm)).monospacedDigit().foregroundStyle(palette.ink2.color)
             }
         }
         .padding(.horizontal, Space.lg)
-        .frame(height: 40)
+        .frame(height: 44)
         .hairline()
     }
 
@@ -101,6 +103,13 @@ struct StatsPopoverView: View {
                 AppModel.shared.show(.systemOverview)
             }
             .buttonStyle(.lowtide(.quiet, size: .small))
+            if sections.contains(.cpu) {
+                Button("Processes") {
+                    StatsPopover.shared.hide()
+                    AppModel.shared.show(.processes)
+                }
+                .buttonStyle(.lowtide(.quiet, size: .small))
+            }
             Spacer()
             Button {
                 StatsPopover.shared.hide()
@@ -118,13 +127,13 @@ struct StatsPopoverView: View {
         .hairline(.top)
     }
 
-    @ViewBuilder private func view(_ section: Section, _ minute: [SystemSample]) -> some View {
+    @ViewBuilder private func view(_ section: Section) -> some View {
         switch section {
-        case .cpu: CPUSection(samples: minute, tinted: tinted(.cpu))
-        case .gpu: GPUSection(samples: minute, tinted: tinted(.gpu))
-        case .memory: MemorySection(samples: minute, tinted: tinted(.memory))
-        case .network: NetworkSection(samples: model.samples.suffix(20).map(\.network))
-        case .disk: DiskSection(disk: model.latest?.disk, tinted: tinted(.disk))
+        case .cpu: CPUSection(model: model, tinted: tinted(.cpu))
+        case .gpu: GPUSection(model: model, tinted: tinted(.gpu))
+        case .memory: MemorySection(model: model, tinted: tinted(.memory))
+        case .network: NetworkSection(model: model)
+        case .disk: DiskSection(sample: model.latest, tinted: tinted(.disk))
         case .battery: if let battery = model.detail?.battery { BatterySection(battery: battery, tinted: tinted(.battery)) }
         case .sensors: SensorsSection(sample: model.latest, fans: model.detail?.fans ?? [])
         }
@@ -180,67 +189,28 @@ extension Fact where Label == Text {
     }
 }
 
-/// The Load ramp in the theme's state colours: ok, warn at ½, bad at 1.
-private func heatColor(_ heat: Double, _ p: Palette) -> Color {
+/// The Load ramp in the theme's state colors: ok, warn at ½, bad at 1.
+private func heatColor(_ heat: Double, _ p: Palette) -> ColorValue {
     let h = min(max(heat, 0), 1)
-    return (h <= 0.5 ? p.warn.mixed(with: p.ok, h * 2) : p.bad.mixed(with: p.warn, (h - 0.5) * 2)).color
+    return h <= 0.5 ? p.warn.mixed(with: p.ok, h * 2) : p.bad.mixed(with: p.warn, (h - 0.5) * 2)
 }
 
-/// A minute as an area, newest at the right; `second` drawn as a line.
-/// With a `scale` (calm and hot as shares of `max`) it takes the strip's
-/// Load colours by height.
-private struct MinuteSpark: View {
+/// A minute gliding by, newest at the right; `second` drawn as a line on
+/// the same scale.
+private struct MinuteChart: View {
     @Environment(\.palette) private var palette
-    let values: [Double]
+    let points: [ChartPoint]
     let max: Double
-    var scale: WidgetScale?
-    var second: [Double]?
+    var color: ColorValue?
+    var second: [ChartPoint]?
 
     var body: some View {
-        Canvas { context, size in
-            let top = Swift.max(max, 0.000_001)
-            let step = size.width / CGFloat(StatsPopoverView.minute - 1)
-            func path(_ series: [Double]) -> Path {
-                var line = Path()
-                let start = size.width - step * CGFloat(series.count - 1)
-                for (i, v) in series.enumerated() {
-                    let p = CGPoint(x: start + CGFloat(i) * step,
-                                    y: size.height - CGFloat(Swift.min(v, top) / top) * (size.height - 2) - 1)
-                    i == 0 ? line.move(to: p) : line.addLine(to: p)
-                }
-                return line
-            }
-            var base = Path()
-            base.move(to: CGPoint(x: 0, y: size.height - 0.5))
-            base.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
-            context.stroke(base, with: .color(palette.lineStrong.color), lineWidth: 1)
-            guard values.count > 1 else { return }
-            let line = path(values)
-            var area = line
-            area.addLine(to: CGPoint(x: size.width, y: size.height))
-            area.addLine(to: CGPoint(x: size.width - step * CGFloat(values.count - 1), y: size.height))
-            area.closeSubpath()
-            let shading: GraphicsContext.Shading
-            if let scale {
-                // The gradient runs bottom to top: calm, the middle, hot.
-                let stops = [Gradient.Stop(color: palette.ok.color, location: scale.calm),
-                             Gradient.Stop(color: palette.warn.color, location: (scale.calm + scale.hot) / 2),
-                             Gradient.Stop(color: palette.bad.color, location: scale.hot)]
-                shading = .linearGradient(Gradient(stops: stops), startPoint: CGPoint(x: 0, y: size.height),
-                                          endPoint: CGPoint(x: 0, y: 1))
-            } else {
-                shading = .color(palette.brand.color)
-            }
-            context.drawLayer { layer in
-                layer.opacity = scale == nil ? 0.14 : 0.2
-                layer.fill(area, with: shading)
-            }
-            context.stroke(line, with: shading, style: StrokeStyle(lineWidth: 1.25, lineJoin: .round))
-            if let second, second.count > 1 {
-                context.stroke(path(second), with: .color(palette.ink3.color), style: StrokeStyle(lineWidth: 1, lineJoin: .round))
-            }
+        ZStack {
+            FlowChart(points: points, maxValue: max, color: color ?? palette.brand, fill: 0.18, line: 1.25)
+            if let second { FlowChart(points: second, maxValue: max, color: palette.ink3, fill: 0, line: 1) }
         }
-        .frame(height: 36)
+        .frame(height: 40)
+        .overlay(alignment: .bottom) { Hairline() }
         .accessibilityHidden(true)
     }
 }
@@ -277,70 +247,65 @@ private func pct(_ v: Double) -> String { "\(Int(v.rounded()))%" }
 
 private struct CPUSection: View {
     @Environment(\.palette) private var palette
-    var model = SystemModel.shared
-    let samples: [SystemSample]
+    let model: SystemModel
     let tinted: Bool
 
+    private func color(_ usage: Double) -> ColorValue? {
+        tinted ? heatColor(WidgetScale.usage.heat(usage / 100), palette) : nil
+    }
+
     var body: some View {
-        let s = samples.last
+        let s = model.latest
         PopoverSection(title: "CPU") { Text(s.map { pct($0.cpu) } ?? "–") } content: {
-            MinuteSpark(values: samples.map(\.cpu), max: 100, scale: tinted ? .usage : nil)
-            HStack(alignment: .bottom, spacing: Space.xs) {
+            MinuteChart(points: model.series(last: 63) { $0.cpu }, max: 100, color: s.flatMap { color($0.cpu) })
+            HStack(alignment: .bottom, spacing: 3) {
                 ForEach(Array((s?.cores ?? []).enumerated()), id: \.offset) { i, core in
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3).fill(palette.fill.color)
                             .overlay(alignment: .bottom) {
-                                Rectangle()
-                                    .fill(tinted ? heatColor(WidgetScale.usage.heat(core.usage / 100), palette)
-                                          : (core.kind == .efficiency ? palette.ink3 : palette.ink2).color)
+                                Rectangle().fill((color(core.usage) ?? (core.kind == .efficiency ? palette.ink3 : palette.ink2)).color)
                                     .frame(height: geo.size.height * min(core.usage, 100) / 100)
                             }
                             .clipShape(.rect(cornerRadius: 3))
                     }
-                    .help("\(core.kind == .efficiency ? "Efficiency" : "Performance") core \(i + 1): \(pct(core.usage))")
+                    .padding(.leading, i > 0 && core.kind != s?.cores[i - 1].kind ? 6 : 0)
+                    .help("\(core.kind == .efficiency ? "Efficiency" : "Performance") core: \(pct(core.usage))"
+                        + (core.mhz > 0 ? " at \(SystemFormat.clock(core.mhz))" : ""))
                 }
             }
-            .frame(height: 28)
-            .animation(Motion.base, value: s?.cores.map(\.usage))
-            VStack(spacing: 2) {
-                ForEach(Array(clusters(s).prefix(3)), id: \.1.name) { label, c in
-                    Fact(label, "\(pct(c.active)) · \(SystemFormat.clock(c.mhz))")
-                }
-            }
+            .frame(height: 24)
             Rows {
-                ForEach(model.topProcesses(3)) { p in
+                ForEach(busiest) { group in
                     Fact(label: {
-                        ProcessIcon(app: p.app, size: 14)
-                        Text(p.name).foregroundStyle(palette.ink2.color)
-                    }, value: String(format: "%.1f%%", p.cpu))
+                        if group.kind == .system {
+                            Image(systemName: "apple.logo").font(.ui(.xs)).frame(width: 14)
+                        } else {
+                            ProcessIcon(app: group.app, size: 14)
+                        }
+                        Text(group.name.masked).foregroundStyle(palette.ink2.color)
+                    }, value: String(format: "%.1f%%", group.cpu))
                 }
             }
         }
     }
-}
 
-/// "Efficiency", then "Performance" or "Performance 1", "Performance 2"
-/// in the order the chip lists them (`PCPU`, `PCPU1`…).
-private func clusters(_ sample: SystemSample?) -> [(String, ClusterLoad)] {
-    let all = sample?.clusters ?? []
-    let performance = all.filter { !$0.name.hasPrefix("E") }
-    return all.map { c in
-        if c.name.hasPrefix("E") { return ("Efficiency", c) }
-        let n = (performance.firstIndex(of: c) ?? 0) + 1
-        return (performance.count > 1 ? "Performance \(n)" : "Performance", c)
+    private var busiest: [ProcessGroup] {
+        Array(ProcessSort.cpu.sorted(ProcessGroup.groups(model.processes ?? [])).prefix(3))
     }
 }
 
 private struct GPUSection: View {
-    let samples: [SystemSample]
+    @Environment(\.palette) private var palette
+    let model: SystemModel
     let tinted: Bool
 
     var body: some View {
-        let s = samples.last
+        let s = model.latest
         PopoverSection(title: "GPU") { Text(s.map { pct($0.gpu) } ?? "–") } content: {
-            MinuteSpark(values: samples.map(\.gpu), max: 100, scale: tinted ? .usage : nil)
+            MinuteChart(points: model.series(.chip, last: 63) { $0.gpu }, max: 100,
+                        color: tinted ? s.map { heatColor(WidgetScale.usage.heat($0.gpu / 100), palette) } : nil)
             VStack(spacing: 2) {
-                Fact("Clock", s.map { SystemFormat.clock($0.gpuMHz) } ?? "–")
+                Fact("Clock", s.map { $0.gpuMHz > 0 ? SystemFormat.clock($0.gpuMHz) : "Idle" } ?? "–")
                 Fact("Power", s.map { SystemFormat.watts($0.power.gpu) } ?? "–")
                 Fact("Temperature", s.map { SystemFormat.celsius($0.gpuTemp) } ?? "–")
             }
@@ -349,22 +314,26 @@ private struct GPUSection: View {
 }
 
 private struct MemorySection: View {
-    let samples: [SystemSample]
+    @Environment(\.palette) private var palette
+    let model: SystemModel
     let tinted: Bool
 
     var body: some View {
-        let m = samples.last?.memory
+        let m = model.latest?.memory
+        let scale = WidgetScale(calm: WidgetScale.memory.calm, hot: WidgetScale.memory.hot,
+                                floor: m?.pressure == .critical ? 1 : m?.pressure == .warning ? 0.65 : 0)
         PopoverSection(title: "Memory") {
             Text(m.map { "\(SystemFormat.memory($0.used)) of \(SystemFormat.memory($0.total))" } ?? "–")
         } content: {
-            MinuteSpark(values: samples.map(\.memory.usedShare), max: 1, scale: tinted ? .memory : nil)
+            MinuteChart(points: model.series(last: 63) { $0.memory.usedShare }, max: 1,
+                        color: tinted ? m.map { heatColor(scale.heat($0.usedShare), palette) } : nil)
             VStack(spacing: 2) {
-                Fact("Pressure", m.map { $0.pressure.rawValue.prefix(1).uppercased() + $0.pressure.rawValue.dropFirst() } ?? "–",
-                     tone: m.map { $0.pressure == .critical ? .bad : $0.pressure == .warning ? .warn : nil } ?? nil)
+                if let m, m.pressure != .normal {
+                    Fact("Pressure", m.pressure == .critical ? "Critical" : "High", tone: m.pressure == .critical ? .bad : .warn)
+                }
                 Fact("Apps", m.map { SystemFormat.memory($0.app) } ?? "–")
-                Fact("Wired", m.map { SystemFormat.memory($0.wired) } ?? "–")
                 Fact("Compressed", m.map { SystemFormat.memory($0.compressed) } ?? "–")
-                Fact("Swap", m.flatMap { $0.swapTotal > 0 ? "\(SystemFormat.memory($0.swapUsed)) of \(SystemFormat.memory($0.swapTotal))" : nil } ?? "None")
+                Fact("Swapped to disk", m.map { $0.swapUsed > 0 ? SystemFormat.memory($0.swapUsed) : "None" } ?? "–")
             }
         }
     }
@@ -372,12 +341,12 @@ private struct MemorySection: View {
 
 private struct NetworkSection: View {
     @Environment(\.palette) private var palette
-    let samples: [NetworkRate]
+    let model: SystemModel
 
     var body: some View {
-        let now = samples.last ?? NetworkRate()
+        let now = model.latest?.network ?? NetworkRate()
+        let down = model.series(last: 63) { $0.network.bytesIn }, up = model.series(last: 63) { $0.network.bytesOut }
         let facts = WidgetsLifecycle.networkFacts?()
-        let peak = max(10_000, samples.map { max($0.bytesIn, $0.bytesOut) }.max() ?? 0)
         PopoverSection(title: "Network") {
             HStack(spacing: Space.md) {
                 HStack(spacing: Space.xs) {
@@ -391,17 +360,15 @@ private struct NetworkSection: View {
             }
             .font(.ui(.sm, .semibold))
         } content: {
-            MinuteSpark(values: samples.map(\.bytesIn), max: peak, second: samples.map(\.bytesOut))
+            MinuteChart(points: down, max: max(10_000, (down + up).map(\.value).max() ?? 0) * 1.1, second: up)
             if let facts {
                 Fact("Today", "↓ \(SystemFormat.amount(facts.todayIn))  ↑ \(SystemFormat.amount(facts.todayOut))")
                 Rows {
                     ForEach(facts.top.prefix(3), id: \.name) { row in
-                        Fact(label: { Text(row.name).foregroundStyle(palette.ink2.color) },
+                        Fact(label: { Text(row.name.masked).foregroundStyle(palette.ink2.color) },
                              value: "↓ \(SystemFormat.rate(row.down))  ↑ \(SystemFormat.rate(row.up))")
                     }
                 }
-            } else if let interface = now.interface {
-                Fact("Busiest interface", interface)
             }
         }
     }
@@ -409,15 +376,17 @@ private struct NetworkSection: View {
 
 private struct DiskSection: View {
     @Environment(\.palette) private var palette
-    let disk: DiskSpace?
+    let sample: SystemSample?
     let tinted: Bool
 
     var body: some View {
+        let disk = sample?.disk
         let used = disk?.usedShare ?? 0
         PopoverSection(title: "Disk") { Text(disk.map { _ in pct(used * 100) } ?? "–") } content: {
-            ShareBar(share: used, color: tinted ? heatColor(WidgetScale.disk.heat(used), palette)
+            ShareBar(share: used, color: tinted ? heatColor(WidgetScale.disk.heat(used), palette).color
                      : used > 0.9 ? palette.warn.color : nil)
             Fact("Free", disk.map { "\(SystemFormat.amount(Double($0.available))) of \(SystemFormat.amount(Double($0.total)))" } ?? "–")
+            Fact("Reading and writing", sample.map { SystemFormat.rate($0.diskRead + $0.diskWrite) } ?? "–")
         }
     }
 }
@@ -429,17 +398,18 @@ private struct BatterySection: View {
 
     var body: some View {
         let state = battery.charging ? "Charging" : battery.plugged ? "Plugged in" : "On battery"
-        let charge = battery.charging ? palette.ok.color : heatColor(WidgetScale.battery.heat(battery.percent / 100), palette)
+        let charge = battery.charging ? palette.ok : heatColor(WidgetScale.battery.heat(battery.percent / 100), palette)
         PopoverSection(title: "Battery") {
             HStack(spacing: Space.xs) {
                 if battery.charging { Image(systemName: "bolt.fill").font(.ui(.xs)).foregroundStyle(palette.ok.color) }
                 Text(pct(battery.percent))
             }
         } content: {
-            ShareBar(share: battery.percent / 100, color: tinted ? charge : battery.percent < 15 ? palette.bad.color : nil)
+            ShareBar(share: battery.percent / 100, color: tinted ? charge.color : battery.percent < 15 ? palette.bad.color : nil)
             VStack(spacing: 2) {
                 // Plugged in and not charging, the estimate means nothing.
-                Fact(state, battery.minutes.map(SystemFormat.minutes) ?? "–")
+                Fact(state, battery.plugged && !battery.charging ? "Not charging"
+                     : battery.minutes.map { SystemFormat.minutes($0) + (battery.charging ? " to full" : " left") } ?? "–")
                 Fact("Health", battery.health > 0 ? pct(battery.health) : "–")
                 Fact("Cycles", battery.cycles.formatted())
             }
@@ -453,13 +423,14 @@ private struct SensorsSection: View {
 
     var body: some View {
         let thermal = sample?.thermal ?? .nominal
-        PopoverSection(title: "Sensors") { Text(sample.map { SystemFormat.celsius($0.cpuTemp) } ?? "–") } content: {
+        PopoverSection(title: "Heat and fans") { Text(sample.map { SystemFormat.celsius($0.cpuTemp) } ?? "–") } content: {
+            HeatBar(low: sample?.cpuTemp ?? 0, high: sample?.cpuPeak ?? 0, height: 6)
             VStack(spacing: 2) {
-                Fact("Thermal state", thermal.title, tone: thermal == .nominal ? nil : Tone.thermal(thermal))
+                if thermal != .nominal { Fact("Slowed down by heat", thermal.title, tone: Tone.thermal(thermal)) }
                 Fact("GPU", sample.map { SystemFormat.celsius($0.gpuTemp) } ?? "–")
-                Fact("Power", sample.flatMap { $0.power.system > 0 ? SystemFormat.watts($0.power.system) : nil } ?? "–")
                 ForEach(fans.indices, id: \.self) { i in
-                    Fact(fans.count > 1 ? "Fan \(i + 1)" : "Fan", "\(Int(fans[i].rpm.rounded())) rpm")
+                    Fact(fans.count > 1 ? "Fan \(i + 1)" : "Fan",
+                         fans[i].rpm < 1 ? "Resting" : "\(Int(fans[i].rpm.rounded()).formatted()) rpm")
                 }
             }
         }

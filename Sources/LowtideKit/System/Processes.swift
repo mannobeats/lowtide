@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import IOKit
@@ -15,18 +16,21 @@ public struct ProcessRow: Sendable, Identifiable, Equatable {
     public var cpu: Double
     /// Real memory (the footprint Activity Monitor shows).
     public var memory: UInt64
-    /// Its share of the CPU and GPU power being drawn, watts.
+    /// What it draws: its own energy counter, plus its share of the GPU's.
     public var watts: Double
     /// Bytes per second read and written.
     public var diskRate: Double
     /// Share of the GPU's time, 0–100.
     public var gpu: Double
     public var userOwned: Bool
+    /// Start time, milliseconds since the epoch: with the pid, which
+    /// process this is even after the pid is used again.
+    public var started: UInt64
 
     public var id: Int32 { pid }
 
     public init(pid: Int32, ppid: Int32, name: String, path: String?, app: String?, cpu: Double, memory: UInt64,
-                watts: Double, diskRate: Double, gpu: Double, userOwned: Bool) {
+                watts: Double, diskRate: Double, gpu: Double, userOwned: Bool, started: UInt64 = 0) {
         self.pid = pid
         self.ppid = ppid
         self.name = name
@@ -38,6 +42,7 @@ public struct ProcessRow: Sendable, Identifiable, Equatable {
         self.diskRate = diskRate
         self.gpu = gpu
         self.userOwned = userOwned
+        self.started = started
     }
 
     /// What kind of process, from where it lives.
@@ -104,7 +109,9 @@ public struct ProcessDetail: Sendable, Equatable {
     public var apple: Bool
 
     public static func == (a: ProcessDetail, b: ProcessDetail) -> Bool {
-        a.pid == b.pid && a.cpuSeconds == b.cpuSeconds && a.memory == b.memory && a.children.map(\.pid) == b.children.map(\.pid)
+        a.pid == b.pid && a.started == b.started && a.cpuSeconds == b.cpuSeconds && a.gpuSeconds == b.gpuSeconds
+            && a.memory == b.memory && a.diskRead == b.diskRead && a.diskWritten == b.diskWritten
+            && a.parent?.pid == b.parent?.pid && a.children.map(\.pid) == b.children.map(\.pid)
             && a.connections == b.connections && a.threads == b.threads && a.team == b.team
     }
 }
@@ -210,38 +217,37 @@ public enum ProcessTable {
         return Int32(creator.dropFirst(4).prefix { $0.isNumber })
     }
 
-    /// Everything about one process; nil once it's gone.
+    /// Everything about one process; nil once it's gone. What can't change
+    /// (its file, command and signature) comes from `known` when that is
+    /// the same process: reading a signature is slow.
     @concurrent
-    public static func detail(_ pid: Int32) async -> ProcessDetail? {
+    public static func detail(_ pid: Int32, known: ProcessDetail? = nil) async -> ProcessDetail? {
         guard let info = info(pid) else { return nil }
-        var usage = rusage_info_v4()
-        let hasUsage = withUnsafeMutablePointer(to: &usage) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
-        } == 0
+        let known = known.flatMap { $0.pid == pid && $0.started == info.started ? $0 : nil }
+        let usage = ProcessUsage.read(pid)
         var task = proc_taskinfo()
         let taskSize = Int32(MemoryLayout<proc_taskinfo>.stride)
         let threads = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize ? Int(task.pti_threadnum) : nil
         let table = ProcTable.pids().compactMap(Self.info)
-        let path = ProcTable.path(pid)
+        let path = known?.path ?? ProcTable.path(pid)
         let app = path.flatMap(ProcessKind.appBundle)
         let parentName: String? = info.ppid > 0
             ? table.first { $0.pid == info.ppid }?.name ?? (info.ppid == 1 ? "launchd" : "pid \(info.ppid)") : nil
         let signed = app ?? path
-        let team = signed.flatMap(Self.team)
+        let team = known.map(\.team) ?? signed.flatMap(Self.team)
         let apple = team == nil && (signed.map(isSystemPath) ?? false)
-        let args = ProcTable.arguments(pid)
         return ProcessDetail(
-            pid: pid, name: ProcessKind.displayName(info.name, path: path), path: path, app: app, command: args?.joined(separator: " "), cwd: ProcTable.cwd(pid),
+            pid: pid, name: ProcessKind.displayName(info.name, path: path), path: path, app: app, command: known?.command ?? ProcTable.arguments(pid)?.joined(separator: " "), cwd: ProcTable.cwd(pid),
             user: userName(info.uid), started: info.started,
             parent: parentName.map { (info.ppid, $0) },
             children: table.filter { $0.ppid == pid }.map { ($0.pid, $0.name) },
             threads: threads,
-            cpuSeconds: hasUsage ? Double(usage.ri_user_time + usage.ri_system_time) * timebase / 1e9 : 0,
-            memory: hasUsage ? usage.ri_phys_footprint : 0,
-            peakMemory: hasUsage ? usage.ri_lifetime_max_phys_footprint : 0,
-            diskRead: hasUsage ? usage.ri_diskio_bytesread : 0,
-            diskWritten: hasUsage ? usage.ri_diskio_byteswritten : 0,
-            ipc: hasUsage && usage.ri_cycles > 0 ? Double(usage.ri_instructions) / Double(usage.ri_cycles) : nil,
+            cpuSeconds: usage.map { ProcessUsage.cpuNS($0) / 1e9 } ?? 0,
+            memory: usage?.ri_phys_footprint ?? 0,
+            peakMemory: usage?.ri_lifetime_max_phys_footprint ?? 0,
+            diskRead: usage?.ri_diskio_bytesread ?? 0,
+            diskWritten: usage?.ri_diskio_byteswritten ?? 0,
+            ipc: usage.flatMap { $0.ri_cycles > 0 ? Double($0.ri_instructions) / Double($0.ri_cycles) : nil },
             gpuSeconds: Double(gpuTime()[pid] ?? 0) / 1e9,
             connections: peers(pid), team: team, apple: apple)
     }
@@ -261,82 +267,153 @@ public enum ProcessTable {
 
 /// Rates per process between calls. Owned by the system monitor.
 final class ProcessSampler {
-    private struct Counters {
+    struct Counters {
+        var started: UInt64
         var cpuNS: Double
         var disk: UInt64
         var gpuNS: UInt64
+        var energyNJ: UInt64
     }
 
     private var previous: (at: ContinuousClock.Instant, counters: [Int32: Counters])?
     private let me = getuid()
-    /// A process's path never changes; reading it is the costliest call.
-    /// Keyed by pid and start time, so a reused pid reads afresh.
-    private var paths: [Int32: (started: Date, path: String?)] = [:]
+    /// What never changes about a process; reading its path is the
+    /// costliest call. Keyed by pid and start time, so a reused pid reads
+    /// afresh.
+    private struct Known {
+        var started: UInt64
+        var path: String?
+        var app: String?
+        var name: String
+    }
+    private var known: [Int32: Known] = [:]
 
     func reset() { previous = nil }
 
-    /// Every process this user can read. `cpuWatts`/`gpuWatts` and `load`
-    /// (the machine's CPU as percent of one core summed over cores, and GPU
-    /// percent) share the power out by true share, even when some processes
-    /// can't be read.
+    /// Every process this user can read. Power is each process's own energy
+    /// counter plus its share of `gpuWatts`; where the kernel keeps no such
+    /// counter, `cpuWatts` is shared out by CPU time instead. `load` is the
+    /// machine's CPU (percent of one core, summed) and GPU percent, so the
+    /// shares stay true when some processes can't be read.
     func list(cpuWatts: Double, gpuWatts: Double, load: (cpu: Double, gpu: Double)) -> [ProcessRow] {
         let now = ContinuousClock.now
         let gpu = ProcessTable.gpuTime()
         let seconds = previous.map { (now - $0.at).seconds } ?? 0
         var counters: [Int32: Counters] = [:]
         var rows: [ProcessRow] = []
-        var livePaths: [Int32: (started: Date, path: String?)] = [:]
+        var live: [Int32: Known] = [:]
         for pid in ProcTable.pids() {
-            guard let info = ProcessTable.info(pid) else { continue }
-            var usage = rusage_info_v4()
-            let ok = withUnsafeMutablePointer(to: &usage) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
-            } == 0
-            guard ok else { continue }
-            let c = Counters(cpuNS: Double(usage.ri_user_time + usage.ri_system_time) * ProcessTable.timebase,
-                             disk: usage.ri_diskio_bytesread + usage.ri_diskio_byteswritten, gpuNS: gpu[pid] ?? 0)
+            guard let usage = ProcessUsage.read(pid), let info = ProcTable.entry(pid) else { continue }
+            let c = Counters(started: info.started, cpuNS: ProcessUsage.cpuNS(usage),
+                             disk: usage.ri_diskio_bytesread + usage.ri_diskio_byteswritten, gpuNS: gpu[pid] ?? 0,
+                             energyNJ: usage.ri_energy_nj)
             counters[pid] = c
-            var cpu = 0.0, disk = 0.0, gpuShare = 0.0
-            if seconds > 0, let before = previous?.counters[pid] {
-                cpu = max(c.cpuNS - before.cpuNS, 0) / seconds / 1e9 * 100
-                disk = Double(c.disk >= before.disk ? c.disk - before.disk : 0) / seconds
-                gpuShare = min(Double(c.gpuNS >= before.gpuNS ? c.gpuNS - before.gpuNS : 0) / seconds / 1e9 * 100, 100)
-            }
-            let cached = paths[pid].flatMap { $0.started == info.started ? $0 : nil }
-            let path = cached?.path ?? (cached == nil ? ProcTable.path(pid) : nil)
-            livePaths[pid] = (info.started, path)
-            rows.append(ProcessRow(pid: pid, ppid: info.ppid, name: ProcessKind.displayName(info.name, path: path), path: path,
-                                   app: path.flatMap(ProcessKind.appBundle), cpu: cpu, memory: usage.ri_phys_footprint,
-                                   watts: 0, diskRate: disk, gpu: gpuShare, userOwned: info.uid == me))
+            let rates = Self.rates(from: previous?.counters[pid], to: c, seconds: seconds)
+            let this = known[pid].flatMap { $0.started == info.started ? $0 : nil } ?? {
+                let path = ProcTable.path(pid)
+                return Known(started: info.started, path: path, app: path.flatMap(ProcessKind.appBundle),
+                             name: ProcessKind.displayName(info.name, path: path))
+            }()
+            live[pid] = this
+            rows.append(ProcessRow(pid: pid, ppid: info.ppid, name: this.name, path: this.path, app: this.app,
+                                   cpu: rates.cpu, memory: usage.ri_phys_footprint, watts: rates.watts,
+                                   diskRate: rates.disk, gpu: rates.gpu, userOwned: info.uid == me, started: info.started))
         }
-        paths = livePaths
+        known = live
         previous = (now, counters)
-        ProcessSampler.sharePower(&rows, cpuWatts: cpuWatts, gpuWatts: gpuWatts, load: load)
+        Self.sharePower(&rows, cpuWatts: cpuWatts, gpuWatts: gpuWatts, load: load)
         return rows
     }
 
-    /// Power follows each process's share of the machine's CPU and GPU time.
+    /// What changed between two readings of one process, per second. A
+    /// reused pid is a different process: nothing to compare.
+    static func rates(from before: Counters?, to now: Counters, seconds: Double)
+        -> (cpu: Double, gpu: Double, disk: Double, watts: Double) {
+        guard seconds > 0, let before, before.started == now.started else { return (0, 0, 0, 0) }
+        func grown(_ key: KeyPath<Counters, UInt64>) -> Double {
+            let a = before[keyPath: key], b = now[keyPath: key]
+            return b >= a ? Double(b - a) / seconds : 0
+        }
+        return (max(now.cpuNS - before.cpuNS, 0) / seconds / 1e7, min(grown(\.gpuNS) / 1e7, 100),
+                grown(\.disk), grown(\.energyNJ) / 1e9)
+    }
+
+    /// Adds the GPU's watts by GPU time and, when no process reported any
+    /// energy of its own, the CPU's by CPU time.
     static func sharePower(_ rows: inout [ProcessRow], cpuWatts: Double, gpuWatts: Double, load: (cpu: Double, gpu: Double)) {
+        let measured = rows.contains { $0.watts > 0 }
         let cpuSum = max(load.cpu, rows.reduce(0) { $0 + $1.cpu })
         let gpuSum = max(load.gpu, rows.reduce(0) { $0 + $1.gpu })
         for i in rows.indices {
-            let cpu = cpuSum > 0 ? rows[i].cpu / cpuSum * cpuWatts : 0
-            let gpu = gpuSum > 0 ? rows[i].gpu / gpuSum * gpuWatts : 0
-            rows[i].watts = cpu + gpu
+            if !measured, cpuSum > 0 { rows[i].watts = rows[i].cpu / cpuSum * cpuWatts }
+            if gpuSum > 0 { rows[i].watts += rows[i].gpu / gpuSum * gpuWatts }
         }
+    }
+}
+
+/// The kernel's running totals for one process.
+enum ProcessUsage {
+    static func read(_ pid: Int32) -> rusage_info_v6? {
+        var usage = rusage_info_v6()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
+        }
+        return status == 0 ? usage : nil
+    }
+
+    static func cpuNS(_ usage: rusage_info_v6) -> Double {
+        Double(usage.ri_user_time + usage.ri_system_time) * ProcessTable.timebase
+    }
+}
+
+/// Energy and CPU time of every readable process together, between calls:
+/// how the CPU's watts are known when the chip doesn't report them.
+final class EnergyMeter {
+    private var previous: (at: ContinuousClock.Instant, totals: [Int32: (energy: UInt64, cpu: Double)])?
+
+    func reset() { previous = nil }
+
+    /// Watts, and CPU as percent of one core summed; nil on the first call.
+    func step() -> (watts: Double, cpu: Double)? {
+        let now = ContinuousClock.now
+        var totals: [Int32: (energy: UInt64, cpu: Double)] = [:]
+        var energy = 0.0, cpu = 0.0
+        for pid in ProcTable.pids() {
+            guard let usage = ProcessUsage.read(pid) else { continue }
+            let next = (energy: usage.ri_energy_nj, cpu: ProcessUsage.cpuNS(usage))
+            totals[pid] = next
+            if let before = previous?.totals[pid], next.energy >= before.energy, next.cpu >= before.cpu {
+                energy += Double(next.energy - before.energy)
+                cpu += next.cpu - before.cpu
+            }
+        }
+        defer { previous = (now, totals) }
+        guard let previous else { return nil }
+        let seconds = max((now - previous.at).seconds, 0.05)
+        return (energy / 1e9 / seconds, cpu / 1e7 / seconds)
     }
 }
 
 /// Ends processes. Only this user's processes; the kernel refuses others.
 public enum ProcessControl {
     public enum Mode: Sendable {
-        /// Asks it to quit (SIGTERM), as if you chose Quit in it.
+        /// Asks it to quit. An app is asked the way its own Quit command
+        /// does, so it can offer to save; anything else gets SIGTERM.
         case quit
         /// Stops it at once (SIGKILL).
         case forceQuit
         /// Asks it and everything it started to quit, children first.
         case quitTree
     }
+
+    /// Whether quitting it goes through the app itself.
+    @MainActor public static func isRunningApp(_ pid: Int32) -> Bool { app(pid) != nil }
+
+    @MainActor private static func app(_ pid: Int32) -> NSRunningApplication? {
+        NSRunningApplication(processIdentifier: pid).flatMap { $0.activationPolicy == .prohibited ? nil : $0 }
+    }
+
+    @MainActor private static func askApp(_ pid: Int32) -> Bool { app(pid)?.terminate() ?? false }
 
     /// `root` and its descendants, deepest first, from a (pid, ppid) table.
     static func treeOrder(_ root: Int32, table: [(pid: Int32, ppid: Int32)]) -> [Int32] {
@@ -353,20 +430,24 @@ public enum ProcessControl {
     }
 
     /// Ends one process (and with `.quitTree` its children first).
+    /// `started` is when the process you chose began: if its pid now
+    /// belongs to another one, nothing is ended.
     @concurrent
-    public static func end(_ pid: Int32, mode: Mode) async throws {
+    public static func end(_ pid: Int32, started: UInt64? = nil, mode: Mode) async throws {
         guard pid > 1 else { throw LowtideError.denied("That process can't be ended.") }
         let me = getuid()
-        let owned = ProcTable.pids().compactMap(ProcessTable.info).filter { $0.uid == me }
-        guard let target = owned.first(where: { $0.pid == pid }) else {
+        let owned = ProcTable.pids().compactMap(ProcTable.entry).filter { $0.uid == me }
+        guard let target = owned.first(where: { $0.pid == pid }), started == nil || started == 0 || target.started == started else {
             throw LowtideError.notFound("That process (or one you own)")
         }
         let targets = mode == .quitTree ? treeOrder(pid, table: owned.map { ($0.pid, $0.ppid) }) : [target.pid]
-        let signal = mode == .forceQuit ? SIGKILL : SIGTERM
-        let sent = targets.filter { $0 > 1 && kill($0, signal) == 0 }.count
-        guard sent > 0 else {
-            throw LowtideError.denied(String(cString: strerror(errno)).capitalizedFirst)
+        var sent = 0
+        var failure = EPERM
+        for target in targets where target > 1 && target != getpid() {
+            if mode != .forceQuit, await askApp(target) { sent += 1; continue }
+            if kill(target, mode == .forceQuit ? SIGKILL : SIGTERM) == 0 { sent += 1 } else { failure = errno }
         }
+        guard sent > 0 else { throw LowtideError.denied(String(cString: strerror(failure)).capitalizedFirst) }
     }
 }
 
