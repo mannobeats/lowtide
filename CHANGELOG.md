@@ -6,6 +6,8 @@ taken from its section here.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23
+
 ### Added
 
 - Home is one picture of your Mac: the answer in large type, what needs you, and a tide at the
