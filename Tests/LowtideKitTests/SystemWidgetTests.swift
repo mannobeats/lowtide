@@ -78,6 +78,10 @@ import Testing
     /// The strip used to grow as the battery, fans and disk were first read,
     /// pushing the rest of the menu bar about.
     @Test func widgetsHoldTheirPlaceBeforeTheFirstReading() throws {
+        // Nothing read yet is "–", never "0%".
+        guard case .value(_, let text, _, _) = widgetPiece(.cpu, .value, WidgetReadings()) else { Issue.record("no value"); return }
+        #expect(text == "–")
+        #expect(widgetPiece(.network, .value, WidgetReadings()) == .speed(up: "–", down: "–"))
         var later = WidgetReadings()
         later.hardwareKnown = true
         later.disk = 0.5; later.battery = (100, true); later.fanRPM = 5300; later.cpuTemp = 88; later.systemWatts = 140

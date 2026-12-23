@@ -132,7 +132,7 @@ struct ProcessesPage: View {
         let compact = selected != nil
         return Table(of: ProcessNode.self, selection: $selection, sortOrder: $columns) {
             TableColumn("Name", sortUsing: ProcessColumn(.name)) { node in NameCell(node: node, compact: compact) }
-                .width(min: 180, ideal: 280)
+                .width(min: 140, ideal: 260)
             TableColumn("CPU", sortUsing: ProcessColumn(.cpu)) { node in
                 Cell(text: node.cpu >= 0.05 ? String(format: "%.1f%%", node.cpu) : "–", loud: loud.cpu(node))
             }

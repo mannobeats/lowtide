@@ -207,7 +207,11 @@ private struct HeatBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(short).foregroundStyle((inside ? palette.ink : palette.ink2).color)
+                ViewThatFits(in: .horizontal) {
+                    Text(short).fixedSize()
+                    Text(group.place == .efficiency ? "E cores" : short)
+                }
+                .foregroundStyle((inside ? palette.ink : palette.ink2).color)
                 Spacer(minLength: 0)
                 Text("\(Int(group.average.rounded()))°").monospacedDigit().foregroundStyle(palette.ink.color)
             }

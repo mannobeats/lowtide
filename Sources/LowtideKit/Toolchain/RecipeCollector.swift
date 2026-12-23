@@ -50,6 +50,7 @@ public enum RecipeCollector {
                 async let machine = machine()
                 async let hosts = hosts()
                 let collected = OSAllocatedUnfairLock(initialState: [(Int, RecipeSection)]())
+                let unread = OSAllocatedUnfairLock(initialState: [String]())
                 // Each section reports itself rather than passing a tuple with
                 // a Result through the group: in optimized builds such a tuple
                 // arrived uninitialized (AddressSanitizer caught it).
@@ -64,13 +65,14 @@ public enum RecipeCollector {
                                 collected.withLock { $0.append((index, done)) }
                                 continuation.yield(.done(done))
                             } catch {
+                                unread.withLock { $0.append(section.id) }
                                 continuation.yield(.failed(id: section.id, error: error.localizedDescription))
                             }
                         }
                     }
                 }
                 let recipe = MacRecipe(machine: await machine, sections: collected.withLock { $0 }.sorted { $0.0 < $1.0 }.map(\.1),
-                                       hosts: await hosts)
+                                       hosts: await hosts, unread: unread.withLock { $0.isEmpty ? nil : $0.sorted() })
                 continuation.yield(.finished(recipe))
                 continuation.finish()
             }

@@ -141,6 +141,8 @@ public struct WidgetReadings: Sendable, Equatable {
     /// Until then its widget holds its place, so the strip never changes
     /// width while it starts.
     public var hardwareKnown = false
+    /// Nothing has been read yet: a Mac always uses some memory.
+    var unread: Bool { cpu == 0 && gpu == 0 && memory == 0 && cores.isEmpty && rateIn == 0 && rateOut == 0 && disk == nil }
 
     public init() {}
 
@@ -285,6 +287,7 @@ public func widgetPiece(_ metric: WidgetMetric, _ style: WidgetStyle, _ r: Widge
     // Free space moves too slowly to chart.
     case .disk: (label, level, history) = ("SSD", r.disk ?? 0, nil)
     case .network:
+        if r.unread, style != .chart { return .speed(up: "–", down: "–") }
         let peak = max(10_000, (r.inHistory + r.outHistory).max() ?? 0)
         return style == .chart
             ? .traffic(down: WidgetLayout.scaled(r.inHistory, max: peak), up: WidgetLayout.scaled(r.outHistory, max: peak))
@@ -311,7 +314,7 @@ public func widgetPiece(_ metric: WidgetMetric, _ style: WidgetStyle, _ r: Widge
     case .ring: return .ring(label: label, level: level)
     default:
         // Every Mac has a disk; its free space takes a moment to count.
-        let text = metric == .disk && r.disk == nil ? "–" : WidgetText.percent(level)
+        let text = r.unread || (metric == .disk && r.disk == nil) ? "–" : WidgetText.percent(level)
         return .value(label: label, value: text, widest: WidgetText.percents, level: level)
     }
 }

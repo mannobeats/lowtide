@@ -137,7 +137,7 @@ struct PackageDetailsPanel: View {
     private func failure(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text("Couldn't load package details").font(.ui(.sm, .medium)).foregroundStyle(palette.bad.color)
-            Text(message).font(.ui(.xs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
+            Text(message.masked).font(.ui(.xs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
             Button("Try Again") { Task { await load() } }.buttonStyle(.lowtide(.secondary, size: .small))
         }
         .padding(Space.lg)
@@ -185,8 +185,8 @@ struct PackageDetailsPanel: View {
                     HStack(spacing: Space.md) {
                         Text("Installed at").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                         Spacer(minLength: Space.md)
-                        Text(Paths.tilde(path)).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
-                            .truncationMode(.middle).help(path).textSelection(.enabled)
+                        Text(Paths.tilde(path).masked).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                            .truncationMode(.middle).help(path.masked).textSelection(.enabled)
                         IconButton("doc.on.doc", help: "Copy the installation path") { ToolClipboard.copy(path, what: "Path") }
                         IconButton("folder", help: "Show in Finder") {
                             Files.reveal([path])

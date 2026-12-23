@@ -260,6 +260,8 @@ private struct CPUSection: View {
             MinuteChart(points: model.series(last: 63) { $0.cpu }, max: 100, color: s.flatMap { color($0.cpu) })
             HStack(alignment: .bottom, spacing: 3) {
                 ForEach(Array((s?.cores ?? []).enumerated()), id: \.offset) { i, core in
+                    // Apart from the other kind, without taking width from its first core.
+                    if i > 0, core.kind != s?.cores[i - 1].kind { Color.clear.frame(width: 3, height: 1) }
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3).fill(palette.fill.color)
                             .overlay(alignment: .bottom) {
@@ -268,7 +270,6 @@ private struct CPUSection: View {
                             }
                             .clipShape(.rect(cornerRadius: 3))
                     }
-                    .padding(.leading, i > 0 && core.kind != s?.cores[i - 1].kind ? 6 : 0)
                     .help("\(core.kind == .efficiency ? "Efficiency" : "Performance") core: \(pct(core.usage))"
                         + (core.mhz > 0 ? " at \(SystemFormat.clock(core.mhz))" : ""))
                 }

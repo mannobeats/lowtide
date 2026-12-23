@@ -76,7 +76,7 @@ struct OperationsPane: View {
                     if !progress.isEmpty {
                         Text(progress).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).monospacedDigit()
                     }
-                    Text(line).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.tail)
+                    Text(line.masked).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: Space.sm)
                     Image(systemName: open ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.ink3.color)
@@ -140,11 +140,10 @@ struct OperationLog: View {
                             Text("$ ").foregroundStyle(palette.brand.color)
                             Text(job.command ?? "\(job.target.sourceName) · \(job.target.name) (queued)").foregroundStyle(palette.ink3.color)
                         }
-                        ForEach(Array(job.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line).foregroundStyle(palette.ink2.color)
-                        }
+                        // One text: a chatty command costs one view, and a selection runs across lines.
+                        if !job.lines.isEmpty { Text(job.lines.joined(separator: "\n").masked).foregroundStyle(palette.ink2.color) }
                         if let error = job.error {
-                            Text(error).foregroundStyle((job.status == .unchanged ? palette.warn : palette.bad).color).padding(.top, 2)
+                            Text(error.masked).foregroundStyle((job.status == .unchanged ? palette.warn : palette.bad).color).padding(.top, 2)
                         }
                         if job.status == .updated {
                             Text("verified \(job.target.currentVersion) → \(job.version ?? job.target.latestVersion ?? "latest")"

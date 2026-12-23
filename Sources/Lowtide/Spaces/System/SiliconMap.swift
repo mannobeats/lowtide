@@ -102,6 +102,9 @@ private struct CoreTile: View {
         }
         .padding(.horizontal, 10).padding(.vertical, Space.sm)
         .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        // The history dims behind the number, so both read.
+        .background(LinearGradient(colors: [palette.surface.opacity(0.8).color, palette.surface.opacity(0).color],
+                                   startPoint: .leading, endPoint: .init(x: 0.75, y: 0.5)))
         .background(FlowChart(points: points, maxValue: 100, color: palette.brand, fill: 0.24, line: 1.25))
         .background(palette.fill.color)
         .clipShape(.rect(cornerRadius: Radius.md, style: .continuous))

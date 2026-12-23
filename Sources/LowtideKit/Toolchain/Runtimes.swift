@@ -31,8 +31,16 @@ public struct LanguageRuntime: Sendable, Identifiable, Hashable, Codable {
     public var eol: String?
     public var lts: Bool
     public var standing: RuntimeStanding
+    /// `YYYY-MM-DD` the installed line came out.
+    public var released: String? = nil
     /// The command that moves this runtime forward with its own manager.
     public var upgradeHint: String?
+
+    /// Part of macOS: Apple patches it, and nothing else can.
+    public var isApples: Bool { manager == "macOS" }
+
+    /// A newer release in its line, or a supported line to move to. Never macOS's own.
+    public var needsAttention: Bool { !isApples && (standing == .eol || standing == .behind) }
 }
 
 public enum Runtimes {
@@ -180,6 +188,7 @@ public enum Runtimes {
         guard let cycle = matching.max(by: { $0.cycle.split(separator: ".").count < $1.cycle.split(separator: ".").count }) else { return }
         runtime.cycle = cycle.cycle
         runtime.cycleLatest = cycle.latest
+        runtime.released = cycle.released
         runtime.lts = switch cycle.lts {
         case .flag(let flag): flag
         case .date(let date): date <= today
@@ -218,6 +227,8 @@ public struct ReleaseCycle: Sendable, Hashable {
     public var latest: String?
     public var lts: Mark?
     public var eol: Mark?
+    /// `YYYY-MM-DD` the line's first release came out.
+    public var released: String?
 
     /// Reads the API's answer; cycles and versions can be numbers or strings.
     static func parse(_ data: Data) -> [ReleaseCycle]? {
@@ -235,7 +246,8 @@ public struct ReleaseCycle: Sendable, Hashable {
         }
         return list.compactMap { item in
             guard let cycle = text(item["cycle"]) else { return nil }
-            return ReleaseCycle(cycle: cycle, latest: text(item["latest"]), lts: mark(item["lts"]), eol: mark(item["eol"]))
+            return ReleaseCycle(cycle: cycle, latest: text(item["latest"]), lts: mark(item["lts"]), eol: mark(item["eol"]),
+                                released: item["releaseDate"] as? String)
         }
     }
 }

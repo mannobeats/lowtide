@@ -83,6 +83,26 @@ import Testing
         #expect(here.diff(here).isEmpty)
     }
 
+    /// A section this Mac couldn't read isn't a section with nothing in it.
+    @Test func leavesUnreadSectionsOutOfTheDiff() throws {
+        var here = recipe([])
+        here.unread = ["brew"]
+        let other = recipe([RecipeSection(id: "brew", label: "Homebrew formulae", items: [RecipeItem(id: "brew:rg", name: "rg")]),
+                            RecipeSection(id: "npm", label: "npm globals", items: [RecipeItem(id: "npm:tsx", name: "tsx")])])
+        #expect(here.diff(other).map(\.id) == ["npm"])
+        #expect(other.diff(here).map(\.id) == ["npm"])
+        #expect(try MacRecipe.decode(try here.encoded()).unread == ["brew"])
+    }
+
+    /// "Install missing" counts only what the script can install.
+    @Test func knowsWhatTheScriptInstalls() {
+        #expect(MacRecipe.installs(RecipeItem(id: "brew:rg", name: "rg")))
+        #expect(MacRecipe.installs(RecipeItem(id: "mas:497799835", name: "Xcode")))
+        for id in ["host:box", "setting:theme", "theme:dusk", "runtime:node", "go:gopls", "brew:--force", "mas:x"] {
+            #expect(!MacRecipe.installs(RecipeItem(id: id, name: id)))
+        }
+    }
+
     @Test func writesASafeScript() {
         let evil = MacRecipe(machine: .init(name: "Evil\nrm -rf ~", os: "macOS", arch: "aarch64"), sections: [
             RecipeSection(id: "brew", label: "Homebrew formulae", items: [
