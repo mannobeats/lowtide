@@ -113,7 +113,9 @@ final class LensStore {
 
     private func measure(_ path: String, _ listed: [FolderEntry], _ folders: [String], fresh: TimeInterval) async {
         let index = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($1.path, $0) })
-        for await batch in Sizes.stream(folders.map { Sizes.Wanted($0) }, fresh: fresh, parts: true, every: .milliseconds(280)) {
+        // Longer than the map takes to rearrange, so it comes to rest between
+        // two counts instead of always sliding.
+        for await batch in Sizes.stream(folders.map { Sizes.Wanted($0) }, fresh: fresh, parts: true, every: .milliseconds(1_000)) {
             guard !Task.isCancelled else { return }
             apply(batch, folders, index)
         }

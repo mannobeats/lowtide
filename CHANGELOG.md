@@ -6,6 +6,51 @@ taken from its section here.
 
 ## [Unreleased]
 
+### Added
+
+- Home is one picture of your Mac: the answer in large type, what needs you, and a tide at the
+  foot of the page that rises with how busy the Mac is.
+- Terminal: tabs with the program's icon, activity and failure dots, dragging to reorder; a line
+  with the folder, git branch, running time and exit code; marks on failed commands, jumping
+  between commands and copying one's output; Find, links, a notification when a long command ends,
+  and settings for the font, cursor and scrollback.
+- Fleet: a wall of your servers with live charts, the ones with problems first.
+- Maps of what takes the space, in Installed, Leftovers, Duplicates, Space lens and one app's
+  files. Space lens fills in as it measures.
+- Duplicates: thumbnails, rules for what to keep, and honest sizes for files APFS shares.
+- Live: a new map that lights up the countries your Mac talks to, and pans and zooms.
+- Install watch: two weeks at a glance, "To review", and each install's processes on a timeline.
+- Command bar: a live copy on its page with Quick access you drag into order, and "Ask Instead"
+  when nothing matches.
+- Menu bar manager: right-click the ‹ for its menu, choose where new icons go, and arrange
+  everything on a live copy of your menu bar.
+
+### Changed
+
+- A new look across the app: calmer surfaces, one clear action per page, and far less text.
+- The menu bar manager is rewritten for macOS 27. Hidden icons open in place, beside the others,
+  and hide again when you click elsewhere. Nothing has to be corrected when you change app or
+  plug in a display.
+- Dictation starts recording in a twentieth of a second, falls back to another microphone when
+  yours is missing, and gives its memory back after a few idle minutes (about 80 MB instead of
+  1 GB). "Keep the microphone on" is off for new installs.
+- In a terminal, ⇧⌘P is Privacy Mode as everywhere else; saved passwords are ⌥⌘F.
+- Lighter: the live map, the overview, cleanup and following an install use a fraction of the
+  processor time they did.
+
+### Fixed
+
+- Privacy Mode covers everything that should be private, everywhere: addresses, hosts, folders,
+  commands, file names, dictation, questions to Ask, terminal text and floating panels.
+- The bar under a selection reads in full at any width, "Uninstall" included.
+- Dictation's messages are never cut off.
+- Menu bar icons no longer come back, vanish or land in the wrong section.
+- Cleanup counts honestly while it measures, simulators in use are never offered for removal, and
+  the Docker panel appears.
+- Fleet no longer crashes after some hours.
+- Protection no longer flags reading a quarantine mark, or Homebrew's own downloads.
+- Apps that were opened no longer show as "never opened".
+
 ## [1.3.0] - 2026-11-26
 
 ### Added

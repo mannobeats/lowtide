@@ -72,7 +72,7 @@ final class HomeModel {
                     cpu = Array((cpu + [load]).suffix(60))
                 }
             }
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: cpu.isEmpty ? .milliseconds(300) : .seconds(2))
         }
     }
 

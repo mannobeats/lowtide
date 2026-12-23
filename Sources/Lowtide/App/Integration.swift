@@ -29,6 +29,10 @@ nonisolated enum Integration {
 
     @MainActor private static func wireProtection() {
         ThreatSources.network = { networkThreats(NetworkModel.shared.overview) }
+        // The moment an app is flagged, so no page says otherwise.
+        follow({ NetworkModel.shared.flaggedApps.map { "\($0.id) \($0.score)" } }) { _ in
+            if SpaceState.isOn(.protection) { Task { await ProtectionModel.shared.reloadNetwork() } }
+        }
         ProtectionHooks.runSources = RunSources(
             terminals: {
                 TerminalSessions.shared.foregrounds().filter { $0.kind == TerminalTab.Kind.local.rawValue }
