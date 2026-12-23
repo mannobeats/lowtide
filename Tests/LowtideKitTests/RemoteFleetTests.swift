@@ -109,6 +109,107 @@ import Testing
         #expect(await monitor.status().isEmpty)
     }
 
+    /// An edited host may be another machine: its old health isn't shown as
+    /// the new one's, and it is read again at once.
+    @Test func aHostThatMovedIsReadAgain() async {
+        let monitor = FleetMonitor { _ in .ok(Self.linux) }
+        func target(_ host: String) -> Fleet.Target {
+            Fleet.Target(id: "moved-\(getpid())", name: "Web", endpoint: SSHEndpoint(host: host, port: 22, user: "ops"))
+        }
+        await monitor.watch([target("192.0.2.1")])
+        await monitor.probe(target("192.0.2.1"))
+        #expect(await monitor.status().first?.state == .ok)
+        await monitor.watch([target("192.0.2.2")])
+        let server = await monitor.status().first
+        #expect(server?.host == "192.0.2.2")
+        #expect(server?.state == .probing && server?.snapshot == nil)
+        #expect(server.map { $0.due <= Date() } == true)
+    }
+
+    /// A check still under way when its host is edited answers for the old one.
+    @Test func anAnswerFromTheOldAddressIsDropped() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let monitor = FleetMonitor { target in
+            if target.endpoint.host == "192.0.2.1" { for await _ in gate.stream { break } }
+            return .ok(Self.linux)
+        }
+        func target(_ host: String) -> Fleet.Target {
+            Fleet.Target(id: "late-\(getpid())", name: "Web", endpoint: SSHEndpoint(host: host, port: 22, user: "ops"))
+        }
+        await monitor.watch([target("192.0.2.1")])
+        async let late = monitor.probe(target("192.0.2.1"))
+        while await monitor.status().first?.busy != true { await Task.yield() }
+        await monitor.watch([target("192.0.2.2")])
+        gate.continuation.yield()
+        #expect(await late == nil)
+        let server = await monitor.status().first
+        #expect(server?.host == "192.0.2.2" && server?.snapshot == nil && server?.busy == false)
+    }
+
+    /// The monitor wakes for what is due and checks it by itself.
+    @Test func startedItChecksWhatIsDue() async throws {
+        let monitor = FleetMonitor { _ in .ok(Self.linux) }
+        await monitor.start()
+        await monitor.watch([Fleet.Target(id: "due-\(getpid())", name: "Web", endpoint: SSHEndpoint(host: "192.0.2.3", port: 22, user: "ops"))])
+        for _ in 0..<40 where await monitor.status().first?.state != .ok { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(await monitor.status().first?.state == .ok)
+        await monitor.stop()
+    }
+
+    @Test func tellsNearAddressesFromFarOnes() {
+        for near in ["10.0.0.4", "172.16.9.1", "192.168.1.20", "100.101.102.103", "169.254.1.1", "fd7a::1", "fe80::1"] {
+            #expect(Fleet.isPrivate(near), "\(near)")
+        }
+        for far in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "nonsense"] { #expect(!Fleet.isPrivate(far), "\(far)") }
+    }
+
+    /// A snippet run again while the first run is out: the first one's
+    /// answers don't land among the second one's.
+    @Test func aRunOnlyTakesItsOwnAnswers() {
+        func run() -> SnippetRuns.Run {
+            SnippetRuns.Run(results: [SnippetRuns.Result(id: "local", title: "This Mac", subtitle: "", state: .running, output: "", started: Date())])
+        }
+        let first = run()
+        var second = run()
+        second.land("local", of: first.id, state: .failed(1), output: "old")
+        #expect(!second.finished && second.results[0].output.isEmpty)
+        second.land("local", of: second.id, state: .succeeded, output: "new")
+        #expect(second.finished && second.succeeded == 1 && second.failed == 0)
+    }
+
+    /// Nothing new on a server leaves its baseline alone, so a check a
+    /// minute doesn't write a file a minute.
+    @Test func aQuietCheckLeavesTheBaselineAlone() {
+        var known = Fleet.Known()
+        let snapshot = Fleet.parse(Self.linux)
+        for _ in 0..<Fleet.learningProbes { _ = Fleet.learn(&known, snapshot) }
+        let before = known
+        #expect(Fleet.learn(&known, snapshot).isEmpty)
+        #expect(known == before)
+    }
+
+    /// An edited forward is stopped and started again; ssh may take a
+    /// moment to go, and the new one waits for it instead of being dropped.
+    @Test func aForwardStartsAgainOnceTheOldOneIsGone() async throws {
+        let script = FileManager.default.temporaryDirectory.appending(path: "slow-ssh-\(UUID().uuidString)")
+        try "#!/bin/sh\ntrap 'sleep 1; exit 0' TERM\nwhile :; do sleep 0.05; done\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        let tunnels = Tunnels(program: script.path)
+        defer {
+            tunnels.stopAll()
+            try? FileManager.default.removeItem(at: script)
+        }
+        let forward = PortForward(id: "slow", name: "x", hostID: "h", kind: .local, bindPort: 45_998, targetPort: 80)
+        let endpoint = SSHEndpoint(host: "127.0.0.1", port: 1, user: "nobody")
+        try tunnels.start(forward, endpoint: endpoint, secrets: [], label: "x")
+        try await Task.sleep(for: .milliseconds(500))
+        tunnels.stop("slow")
+        try await Task.sleep(for: .milliseconds(400))
+        try tunnels.start(forward, endpoint: endpoint, secrets: [], label: "x")
+        try await Task.sleep(for: .seconds(3))
+        #expect(tunnels.status("slow") != nil)
+    }
+
     @Test func explainsTunnelFailures() {
         #expect(Tunnels.reason(["bind [127.0.0.1]:5433: Address already in use", "channel_setup_fwd_listener_tcpip: cannot listen to port: 5433"], code: 255)
             == "The port is already in use on this Mac")

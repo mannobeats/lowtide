@@ -80,6 +80,32 @@ public enum SnippetRuns {
         }
     }
 
+    /// One run of a snippet over all its targets.
+    public struct Run: Equatable, Sendable, Identifiable {
+        public let id: UUID
+        public let started: Date
+        public private(set) var results: [Result]
+
+        public init(id: UUID = UUID(), started: Date = Date(), results: [Result]) {
+            self.id = id
+            self.started = started
+            self.results = results
+        }
+
+        public var finished: Bool { results.allSatisfy { $0.state != .running } }
+        public var succeeded: Int { results.filter { $0.state == .succeeded }.count }
+        public var failed: Int { results.filter { $0.state != .succeeded && $0.state != .running }.count }
+
+        /// Takes in what a target said. A run started again meanwhile is
+        /// another run: the first one's late answers aren't its own.
+        public mutating func land(_ target: String, of run: UUID, state: Result.State, output: String, at date: Date = Date()) {
+            guard run == id, let index = results.firstIndex(where: { $0.id == target }) else { return }
+            results[index].state = state
+            results[index].output = output
+            results[index].ended = date
+        }
+    }
+
     static let outputLimit = 64_000
 
     static func trim(_ text: String) -> String {
