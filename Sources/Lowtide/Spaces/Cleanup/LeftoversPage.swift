@@ -121,13 +121,13 @@ private struct LeftoverFiles<Tabs: View>: View {
             Clean.Tile(glyph: "leftovers", size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text(leftover.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                Text(leftover.modified.map { "Changed \(LowtideFormat.ago($0))" } ?? LowtideFormat.count(leftover.paths.count, "item"))
+                Text(leftover.modified.map { Clean.relative($0) } ?? LowtideFormat.count(leftover.paths.count, "item"))
                     .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
             Clean.SizeLabel(bytes: leftover.bytes, measuring: store.measuring.contains(leftover.id))
         }
-        .help(leftover.byName ? "" : leftover.id)
+        .help(leftover.modified.map { "Last changed \(LowtideFormat.ago($0))" } ?? "")
         .contextMenu { menu(leftover, order: order) }
     }
 
@@ -187,7 +187,7 @@ private struct LeftoverFiles<Tabs: View>: View {
             HStack(alignment: .center, spacing: Space.md) {
                 Text(LowtideFormat.bytes(bytes(visible))).font(.title(.display)).tracking(-1).monospacedDigit().foregroundStyle(palette.ink.color)
                     .contentTransition(.numericText()).lineLimit(1).fixedSize()
-                Text("from \(LowtideFormat.count(visible.count, "app")) you no longer have").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                Text("from \(LowtideFormat.count(visible.count, "deleted app"))").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                     .lineLimit(2)
                 Spacer(minLength: Space.sm)
                 Button("Remove all") { confirm = request(visible) }.buttonStyle(.secondary).fixedSize().disabled(store.scanning)
