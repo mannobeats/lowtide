@@ -133,13 +133,6 @@ public enum DiskSize {
         return sizes
     }
 
-    /// Several paths, each reported as `onEach(index, bytes)` when it's done.
-    public static func measureAll(_ paths: [String], width: Int = 6, onEach: @escaping @Sendable (Int, Int64?) -> Void) async {
-        for await batch in stream(paths) {
-            for report in batch where report.finished { onEach(report.index, report.bytes) }
-        }
-    }
-
     /// Free and total bytes of the volume holding `path`, as Finder counts
     /// them: free "for important usage" includes what macOS purges on demand
     /// (caches, local snapshots), which `df` reports as used.

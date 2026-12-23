@@ -10,8 +10,10 @@ import LowtideKit
 /// `theme paper`, `privacy on`, `action <action id>`, `icon hidden <key>`
 /// (moves a menu bar icon), `icons <file>` (writes where each one is).
 enum Stage {
+    static let testing = ProcessInfo.processInfo.arguments.contains("--page")
+
     static func listenIfTesting() {
-        guard ProcessInfo.processInfo.arguments.contains("--page") else { return }
+        guard testing else { return }
         let name = Notification.Name("dev.lowtide.stage.\(ProcessInfo.processInfo.processIdentifier)")
         DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: .main) { note in
             guard let message = note.object as? String else { return }

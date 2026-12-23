@@ -97,11 +97,19 @@ import Testing
         #expect(MenuBarPointer.onPopup(at, [clear, menu, page], screen: screen))
     }
 
+    @Test func loadSurvivesCountersStartingOver() {
+        #expect(IslandSampler.load(from: [100, 100, 100, 0], to: [150, 125, 125, 0]) == 0.75)
+        #expect(IslandSampler.load(from: [.max - 9, 100, 100, 0], to: [40, 125, 125, 0]) == 0.75)
+        #expect(IslandSampler.load(from: [1, 2, 3, 4], to: [1, 2, 3, 4]) == nil)
+    }
+
     @Test func samplesStats() async throws {
         var sampler = IslandSampler()
-        _ = sampler.sample()
-        try await Task.sleep(for: .milliseconds(300))
-        let stats = sampler.sample()
+        var stats = sampler.sample()
+        for _ in 0..<20 where stats.cpu == nil {
+            try await Task.sleep(for: .milliseconds(150))
+            stats = sampler.sample()
+        }
         #expect(stats.cpu.map { (0...1).contains($0) } ?? false)
         #expect(stats.memory.map { $0 > 0 && $0 <= 1 } ?? false)
         #expect(stats.rateIn >= 0 && stats.rateOut >= 0)

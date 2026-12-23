@@ -18,7 +18,9 @@ enum PrivacyMask {
 
     static func launch() {
         Task {
-            terms = Array(Set(terms + (await PrivacyText.identityTerms())))
+            // Read first: names added meanwhile stay.
+            let found = await PrivacyText.identityTerms()
+            terms = Array(Set(terms + found))
             cache = [:]
         }
     }
