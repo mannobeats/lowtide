@@ -114,7 +114,7 @@ public enum LeftoverScanner {
     }
 
     /// A readable name: the product part of the id, unless it's generic.
-    static func name(of id: String) -> String {
+    public static func name(of id: String) -> String {
         let parts = id.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         let part = parts.reversed().first { !generic.contains($0.lowercased()) && !$0.allSatisfy(\.isNumber) } ?? parts.last ?? id
         guard let first = part.first else { return "" }

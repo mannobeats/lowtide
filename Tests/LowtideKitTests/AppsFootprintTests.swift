@@ -119,10 +119,23 @@ final class AppsScratch {
         s.plist("Applications/Figma.app/Contents/Info.plist", ["CFBundleIdentifier": "com.figma.Desktop", "CFBundleShortVersionString": "126.1.4"])
         let app = InstalledApps.describe(s.url.appending(path: "Applications/Figma.app"), brew: ["Figma.app": "figma"])
         #expect(app.name == "Figma" && app.version == "126.1.4" && app.source == .homebrew && app.brewToken == "figma" && !app.protected)
-        #expect(app.unused(now: .now))
-        var used = app
-        used.lastUsed = .now.addingTimeInterval(-86_400)
-        #expect(!used.unused())
+        // Just installed: not opened yet isn't unused.
+        #expect(!app.unused())
+        var old = app
+        old.added = .now.addingTimeInterval(-200 * 86_400)
+        #expect(old.unused())
+        old.lastUsed = .now.addingTimeInterval(-86_400)
+        #expect(!old.unused())
+    }
+
+    /// Spotlight knows nothing about most apps; what they write tells.
+    @Test func readsLastUseFromWhatAnAppWrites() throws {
+        let s = AppsScratch()
+        s.plist("Library/Preferences/com.figma.Desktop.plist", ["a": "b"])
+        let date = Date(timeIntervalSince1970: 1_780_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: s.path + "/Library/Preferences/com.figma.Desktop.plist")
+        #expect(InstalledApps.lastUsed(s.path + "/Figma.app", bundleID: "com.figma.Desktop", home: s.path) == date)
+        #expect(InstalledApps.lastUsed(s.path + "/Other.app", bundleID: "com.other.App", home: s.path) == nil)
     }
 }
 

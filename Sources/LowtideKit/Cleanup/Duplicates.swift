@@ -202,11 +202,14 @@ public enum DuplicateFinder {
         let roots = normalize(roots)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
-                Thread.detachNewThread {
+                let thread = Thread {
                     let count = find(roots, minBytes: minBytes, home: home, stop: { stopped.value },
                                      progress: progress, onGroup: onGroup)
                     continuation.resume(returning: count)
                 }
+                // Reading gigabytes must not slow down what the person is doing.
+                thread.qualityOfService = .utility
+                thread.start()
             }
         } onCancel: {
             stopped.value = true

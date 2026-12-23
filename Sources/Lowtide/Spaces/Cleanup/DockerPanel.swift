@@ -129,7 +129,7 @@ private struct DockerManager: View {
                             Spacer()
                             Button("Clear") { store.checks.clear() }.buttonStyle(.lowtide(.quiet, size: .small))
                             Button("Delete \(LowtideFormat.count(chosen.count, kind.rawValue))") {
-                                confirm = request(chosen.map(\.id), bytes: bytes)
+                                confirm = request(chosen.map(\.id))
                             }
                             .buttonStyle(.lowtide(.destructive, size: .small))
                         }
@@ -252,7 +252,7 @@ private struct DockerManager: View {
                 Text(blocked)
             } else {
                 Button(store.checks.has(row.id) ? "Deselect" : "Select") { store.checks.toggle(row.id, in: order, shift: false) }
-                Button("Delete…", role: .destructive) { confirm = request(store.checks.targets(row.id, in: order), bytes: row.bytes) }
+                Button("Delete…", role: .destructive) { confirm = request(store.checks.targets(row.id, in: order)) }
             }
             Divider()
             Button("Copy ID") { Files.copy(row.id) }
@@ -260,14 +260,16 @@ private struct DockerManager: View {
         .opacity(row.blocked == nil ? 1 : 0.55)
     }
 
-    private func request(_ ids: [String], bytes: Int64) -> ConfirmRequest {
+    private func request(_ ids: [String]) -> ConfirmRequest {
         let kind = self.kind
+        let sizes = Dictionary(rows.map { ($0.id, $0.bytes) }, uniquingKeysWith: { a, _ in a })
+        let bytes = ids.compactMap { sizes[$0] }.reduce(0, +)
         return ConfirmRequest(
             title: "Delete \(LowtideFormat.count(ids.count, "Docker \(kind.rawValue)"))?",
             message: "Permanently delete \(LowtideFormat.count(ids.count, "Docker \(kind.rawValue)")) (\(LowtideFormat.bytes(bytes))). Docker has no trash for these. "
                 + (kind == .volume ? "Volumes hold data such as databases. Deleted volumes cannot be recovered." : "Images can be pulled or built again."),
             confirm: "Delete \(LowtideFormat.count(ids.count, kind.rawValue))") {
-                store.remove(kind, ids, bytes: bytes)
+                store.remove(kind, ids, sizes: sizes)
             }
     }
 }

@@ -168,6 +168,13 @@ enum Clean {
         }
     }
 
+    /// What a file or project is called where text can't be blurred (alerts,
+    /// toasts, the status bar).
+    static func shown(_ name: String, _ instead: String = "an item") -> String { AppModel.shared.privacy ? instead : name }
+
+    /// A tooltip that names a file or a folder: none in Privacy Mode.
+    static func hint(_ text: String?) -> String { AppModel.shared.privacy ? "" : text ?? "" }
+
     /// Paths as a person reads them: `~/x`.
     static func tilde(_ path: String) -> String { Paths.tilde(path) }
 

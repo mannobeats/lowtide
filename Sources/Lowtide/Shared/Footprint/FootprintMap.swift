@@ -26,6 +26,8 @@ final class FootprintModel {
     private(set) var items: [Footprint.Item] = []
     private(set) var loading = false
     private(set) var loaded = false
+    /// Sizes are still landing.
+    private(set) var sizing = false
     private(set) var failure: String?
     /// What a running removal is doing; nil when none runs.
     private(set) var removing: String?
@@ -61,9 +63,15 @@ final class FootprintModel {
             contents = [:]
             loading = false
             loaded = true
-            for await (index, bytes) in SizeStream.measure(found.map(\.path), width: 8) {
-                if items.indices.contains(index), items[index].path == found[index].path { items[index].bytes = bytes }
+            sizing = true
+            for await batch in DiskSize.stream(found.map(\.path)) {
+                // Mapped again meanwhile: these belong to the old list.
+                guard items.count == found.count else { return }
+                var next = items
+                for report in batch where next[report.index].path == found[report.index].path { next[report.index].bytes = report.bytes }
+                items = next
             }
+            sizing = false
         }
     }
 
@@ -474,7 +482,7 @@ struct SkipPasswordLink: View {
                 .buttonStyle(.plain)
                 .font(.ui(.xxs, .medium))
                 .foregroundStyle(palette.brand.color)
-                .help("Approve Lowtide’ helper once in System Settings › Login Items; removals then never ask for the password")
+                .help("Approve Lowtide’s helper once in System Settings › Login Items; removals then never ask for the password")
             }
         }
         // Approval happens in System Settings: look again on coming back.

@@ -337,7 +337,7 @@ import Testing
         #expect(!update.installsHere(homebrew: false))
         update.method = .vendor
         #expect(!update.installsHere(homebrew: true))
-        #expect(update.howItUpdates(homebrew: true).contains("website"))
+        #expect(update.howItUpdates(homebrew: true).contains("developer"))
     }
 
     @Test func savesAndReadsAScan() throws {
@@ -346,6 +346,21 @@ import Testing
         let data = try JSONStore.encoder.encode(scan)
         let back = try JSONStore.decoder.decode(UpdateScan.self, from: data)
         #expect(back.updates.first?.method == .sparkle && back.checkedAt == scan.checkedAt && back.apps == 3)
+    }
+
+    /// Saved results outlive the apps: ones updated or removed since go.
+    @Test func dropsUpdatesTheDiskAlreadyHas() {
+        func update(_ id: String) -> AppUpdate { AppUpdate(id: id, name: id, installed: "1.0", available: "2.0", method: .sparkle) }
+        let scan = UpdateScan(updates: ["same", "updated", "newer", "partly", "gone"].map(update), apps: 5, checked: 5, checkedAt: .now, homebrew: true)
+        let disk = ["same": "1.0", "updated": "2.0", "newer": "2.1", "partly": "1.5"]
+        let now = AppUpdates.reconcile(scan) { disk[$0] }
+        #expect(now.updates.map(\.id) == ["same", "partly"])
+        #expect(now.updates.map(\.installed) == ["1.0", "1.5"])
+    }
+
+    @Test func releaseNotesDecodeNumberedEntities() {
+        #expect(UpdateFeeds.htmlToText("<p>It&#8217;s faster &#x2014; really&hellip; R&amp;D</p>") == "It’s faster — really… R&D")
+        #expect(UpdateFeeds.decodeEntities("a & b &amp;lt; &nope; &#0; 100&") == "a & b &lt; &nope; \u{0} 100&")
     }
 }
 

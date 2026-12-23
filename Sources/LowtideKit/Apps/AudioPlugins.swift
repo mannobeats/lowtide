@@ -126,7 +126,7 @@ public enum AudioPlugins {
 
     /// Size of each product (all its formats).
     public static func measure(_ product: PluginProduct) async -> Int64? {
-        let sizes = await DiskSize.measure(product.formats.map(\.path), width: 4)
+        let sizes = await DiskSize.measure(product.formats.map(\.path))
         let known = sizes.compactMap { $0 }
         return known.isEmpty ? nil : known.reduce(0, +)
     }

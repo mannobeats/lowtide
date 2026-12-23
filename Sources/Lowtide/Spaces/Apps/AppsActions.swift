@@ -20,7 +20,7 @@ enum AppsActions {
             },
         ]
         let updates = AppUpdatesModel.shared
-        let installable = updates.pending.filter { $0.installsHere(homebrew: updates.homebrew) }
+        let installable = updates.installable
         if !installable.isEmpty {
             actions.insert(AppAction(id: "apps.update-all", title: "Update All Apps", subtitle: LowtideFormat.count(installable.count, "update") + " waiting",
                                      symbol: "arrow.down.app", glyph: "updates", keywords: "install upgrade everything", space: .apps) {
@@ -36,7 +36,7 @@ enum AppsActions {
         }
         switch PrivilegedHelper.state {
         case .off, .approval:
-            actions.append(AppAction(id: "apps.helper", title: "Remove Apps Without a Password", subtitle: "Approve Lowtide’ helper once in Login Items",
+            actions.append(AppAction(id: "apps.helper", title: "Remove Apps Without a Password", subtitle: "Approve Lowtide’s helper once in Login Items",
                                      symbol: "lock.open", keywords: "privileged helper admin root password", space: .apps) {
                 _ = try? PrivilegedHelper.enable()
             })

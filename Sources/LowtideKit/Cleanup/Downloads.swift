@@ -158,6 +158,20 @@ public enum Downloads {
             .filter { $0.count >= 3 })
     }
 
+    /// Words an installer's name adds to its app's.
+    static let installerWords = ["installer", "install", "setup", "application", "app", "desktop", "client", "macos", "macosx", "mac", "osx",
+                                 "darwin", "applesilicon", "apple", "silicon", "universal", "intel", "arm", "aarch", "amd", "x", "stable",
+                                 "release", "latest", "final", "beta", "build", "full", "signed", "download", "copy", "version", "v", "b", "rc", "en", "us"]
+
+    /// `slackmacosarm` is Slack's installer; `notioncalendar` isn't Notion's.
+    static func isInstaller(_ key: String, of app: String) -> Bool {
+        guard app.count >= 3, key.hasPrefix(app) else { return false }
+        func onlyNoise(_ rest: Substring) -> Bool {
+            rest.isEmpty || installerWords.contains { rest.hasPrefix($0) && onlyNoise(rest.dropFirst($0.count)) }
+        }
+        return onlyNoise(key.dropFirst(app.count))
+    }
+
     static func stem(_ name: String) -> String {
         let lower = name.lowercased()
         for suffix in [".tar.gz", ".tar.xz", ".tar.bz2"] where lower.hasSuffix(suffix) {
@@ -186,7 +200,7 @@ public enum Downloads {
         var hints: [Download.Hint] = []
         if kind == .installer {
             let key = letters(stem(name))
-            if !key.isEmpty, apps.contains(key) || apps.contains(where: { $0.count >= 5 && key.hasPrefix($0) }) {
+            if apps.contains(where: { isInstaller(key, of: $0) }) {
                 hints.append(.installed)
             }
         }
