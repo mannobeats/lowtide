@@ -52,6 +52,14 @@ final class LowtideTerminalView: TerminalView {
         return menu
     }
 
+    /// SwiftTerm turns off every item it doesn't know; these are ours.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(openLink(_:)), #selector(splitRight), #selector(splitDown), #selector(showFind), #selector(clearHistory): true
+        default: super.validateUserInterfaceItem(item)
+        }
+    }
+
     @objc private func clearHistory() {
         clearScrollback()
         session?.scrollbackCleared()
