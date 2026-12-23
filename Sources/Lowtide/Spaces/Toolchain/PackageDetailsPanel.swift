@@ -3,9 +3,10 @@ import SwiftUI
 
 /// Everything known about one package: what it is, the versions, links,
 /// where it's installed, dependencies, notes; Update and Uninstall at the
-/// bottom. Lives in the window's inspector.
+/// bottom. Sits beside the list.
 struct PackageDetailsPanel: View {
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var queue = ToolUpdateQueue.shared
     let item: InventoryItem
     let onUpdate: () -> Void
@@ -130,14 +131,14 @@ struct PackageDetailsPanel: View {
             }
         }
         .padding(.horizontal, Space.lg)
-        .phaseAnimator([0.5, 1]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.8) }
+        .phaseAnimator(reduceMotion ? [1] : [0.5, 1]) { view, phase in view.opacity(phase) } animation: { _ in .easeInOut(duration: 0.8) }
         .accessibilityLabel("Loading details")
     }
 
     private func failure(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text("Couldn't load package details").font(.ui(.sm, .medium)).foregroundStyle(palette.bad.color)
-            Text(message).font(.ui(.xs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
+            Text(message.masked).font(.ui(.xs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
             Button("Try Again") { Task { await load() } }.buttonStyle(.lowtide(.secondary, size: .small))
         }
         .padding(Space.lg)
@@ -185,8 +186,8 @@ struct PackageDetailsPanel: View {
                     HStack(spacing: Space.md) {
                         Text("Installed at").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                         Spacer(minLength: Space.md)
-                        Text(Paths.tilde(path)).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
-                            .truncationMode(.middle).help(path).textSelection(.enabled)
+                        Text(Paths.tilde(path).masked).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                            .truncationMode(.middle).help(path.masked).textSelection(.enabled)
                         IconButton("doc.on.doc", help: "Copy the installation path") { ToolClipboard.copy(path, what: "Path") }
                         IconButton("folder", help: "Show in Finder") {
                             Files.reveal([path])

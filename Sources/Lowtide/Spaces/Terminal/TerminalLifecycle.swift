@@ -33,6 +33,21 @@ enum TerminalLifecycle {
                 }
                 return false
             },
+            SelfTest.Step("zsh marks its commands") {
+                let store = SessionStore.shared
+                guard TerminalSettings.shared.marks, SessionStore.defaultShell().program.hasSuffix("zsh") else { return true }
+                let id = store.openLocal(title: "Self-test")
+                defer { store.close(id) }
+                guard let session = store.session(id) else { return false }
+                session.view.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+                session.start()
+                session.type("(exit 7)", run: true)
+                for _ in 0..<80 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    if let block = session.tracker.latest { return block.exitCode == 7 && block.command == "(exit 7)" }
+                }
+                return false
+            },
             SelfTest.Step("the terminal follows the theme's palette") {
                 TerminalColors.current.ansi.count == 16
             },
@@ -59,7 +74,14 @@ struct TerminalCommands: Commands {
             Button("Next Tab") { TerminalActions.onSessions { SessionStore.shared.cycle(1) } }
             Button("Previous Tab") { TerminalActions.onSessions { SessionStore.shared.cycle(-1) } }
             Divider()
-            Button("Find in Scrollback") { TerminalActions.onSessions { SessionStore.shared.findOpen = true } }
+            Button("Find…") { TerminalActions.onSessions { SessionStore.shared.openFind() } }
+            Button("Previous Command") { TerminalActions.onSessions { SessionStore.shared.focusedSession?.jump(-1) } }
+            Button("Next Command") { TerminalActions.onSessions { SessionStore.shared.focusedSession?.jump(1) } }
+            Button("Copy Last Output") {
+                TerminalActions.onSessions {
+                    if let session = SessionStore.shared.focusedSession, let block = session.lastWithOutput { session.copyOutput(of: block) }
+                }
+            }
             Button("Use a Saved Password") {
                 TerminalActions.onSessions { SessionStore.shared.focusedSession?.credentialPickerOpen = true }
             }

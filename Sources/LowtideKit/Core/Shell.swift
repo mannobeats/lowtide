@@ -112,6 +112,10 @@ public enum Shell {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = ["-ilc", "printf '\(marker)%s' \"$PATH\""]
+        // As a new Terminal window starts: ours would come back inside it.
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let pipe = Pipe()

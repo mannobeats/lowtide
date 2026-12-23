@@ -38,12 +38,12 @@ public enum Access: String, CaseIterable, Identifiable, Sendable {
     /// What it's for, in a sentence.
     public var why: String {
         switch self {
-        case .fullDisk: "Sees every folder at once, so macOS doesn’t ask folder by folder."
-        case .notifications: "Tells you about alerts while the window is closed."
-        case .automation: "Switches dark mode, empties the Trash and lists what opens at login."
-        case .appManagement: "Updates apps in place, without asking each time."
-        case .accessibility: "Arranges menu bar icons, and lets dictation listen for its shortcut and type into any app."
-        case .microphone: "Turns what you say into text, on this Mac. Nothing you say leaves it, and only the words you dictate are kept."
+        case .fullDisk: "Every folder at once, instead of one prompt each"
+        case .notifications: "Alerts while the window is closed"
+        case .automation: "Dark mode, the Trash and login items"
+        case .appManagement: "Update apps in place"
+        case .accessibility: "Type what you dictate, and move menu bar icons"
+        case .microphone: "Only while you dictate. Nothing you say leaves this Mac"
         }
     }
 

@@ -57,6 +57,13 @@ public struct NettopRow: Sendable, Hashable {
     public var rttMin: Double?
     /// The average round trip: what the person sees as "ping".
     public var rttAvg: Double?
+    /// When it opened, when the source knows.
+    public var opened: Millis?
+    /// It closed since the last snapshot: its last totals.
+    public var closed = false
+    /// The time its bytes moved over, when that isn't the snapshot's own
+    /// spacing. 0: not read this time, so it keeps its last rate.
+    public var over: Millis?
 }
 
 /// Live sockets of every process, from `nettop` (no root needed).
@@ -97,6 +104,26 @@ public enum Nettop {
         return rows
     }
 
+    /// One row per socket: a process can hold several that read the same
+    /// (mDNSResponder's `*:5353`, one per interface). Taken one by one, their
+    /// different totals would look like traffic at every snapshot.
+    static func folded(_ rows: [NettopRow]) -> [NettopRow] {
+        var out: [NettopRow] = []
+        var index: [String: Int] = [:]
+        out.reserveCapacity(rows.count)
+        for row in rows {
+            let key = "\(row.pid) \(row.socket.key) \(row.closed)"
+            if let at = index[key] {
+                out[at].bytesIn += row.bytesIn
+                out[at].bytesOut += row.bytesOut
+            } else {
+                index[key] = out.count
+                out.append(row)
+            }
+        }
+        return out
+    }
+
     /// `48.78 ms` → 48.78.
     static func milliseconds(_ text: Substring) -> Double? {
         let trimmed = text.hasSuffix(" ms") ? text.dropLast(3) : text
@@ -129,10 +156,15 @@ public enum Nettop {
     }
 
     /// A command-line tool's name: its file name, or for a versioned install
-    /// (`~/.local/share/claude/versions/2.1.283`) the folder it belongs to.
+    /// (`~/.local/share/claude/versions/2.1.283`) the folder it belongs to. A
+    /// system extension runs from a copy outside its app, under its bundle id:
+    /// it goes by the app's name.
     public static func toolName(_ path: String) -> String {
         let parts = path.split(separator: "/").map(String.init)
         guard let file = parts.last else { return path }
+        if let id = parts.last(where: { $0.hasSuffix(".systemextension") })?.dropLast(".systemextension".count) {
+            return ProgramNames.title(String(id))
+        }
         guard file.first?.isNumber == true else { return file }
         for dir in parts.dropLast().reversed()
         where !["versions", "bin", "current", "lib"].contains(dir) && dir.first?.isNumber != true {

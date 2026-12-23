@@ -29,15 +29,15 @@ struct SecretsPage: View {
         switch model.secretsView {
         case .exposed:
             if model.scanning { return "Scanning your home folder…" }
-            guard let report = model.exposure else { return "Tokens and keys left on disk, not scanned yet" }
-            return "Last scan \(LowtideFormat.ago(Clock.date(report.at))) · \(report.scanned.formatted()) files checked in "
-                + String(format: "%.1f s", Double(report.ms) / 1000)
+            guard let report = model.exposure else { return "Not scanned yet" }
+            let critical = model.criticalSecrets
+            return (critical > 0 ? "\(critical) critical · " : "")
+                + "\(report.scanned.formatted()) files, scanned \(LowtideFormat.ago(Clock.date(report.at)))"
         case .decoys:
             guard let status = model.decoys else { return "Reading decoys…" }
-            guard status.planted > 0 else { return "No decoys planted" }
-            guard let last = status.reads.max() else { return "\(status.planted) decoys armed · nothing has read them" }
-            return "\(status.planted) decoys · \(LowtideFormat.count(status.reads.count, "read")), the last "
-                + Clock.date(last).formatted(date: .abbreviated, time: .shortened)
+            guard status.planted > 0 else { return "Not planted" }
+            guard let last = status.reads.max() else { return "\(status.planted) armed, never touched" }
+            return "\(status.planted) planted · \(LowtideFormat.count(status.reads.count, "read")), last \(LowtideFormat.ago(Clock.date(last)))"
         }
     }
 
@@ -59,7 +59,7 @@ struct SecretsPage: View {
                 Button("Remove Decoys…") {
                     confirm = ConfirmRequest(
                         title: "Remove all decoys?",
-                        message: "Moves the decoy files Lowtide planted to the Trash and forgets their read history. Files that were already there are left alone. Nothing will alarm on these paths until you plant again.",
+                        message: "The fake files go to the Trash and their read history is forgotten. Your own files stay.",
                         confirm: "Remove Decoys") { Task { await model.removeDecoys() } }
                 }
                 .buttonStyle(.lowtide(.secondary, size: .small))
@@ -76,18 +76,22 @@ private struct ExposedView: View {
     private var model = ProtectionModel.shared
     @State private var checks = Checks<String>()
     @State private var showIgnored = false
+    @State private var level: ExposureFinding.Level?
     @State private var confirm: ConfirmRequest?
 
     static let groups: [(ExposureFinding.Level, String, String, Tone)] = [
-        (.critical, "Critical", "Live keys that are synced to the cloud, committed to git, or unprotected keys other users can read. Rotate these first.", .bad),
-        (.high, "High", "Tokens in shell history, private keys without a passphrase, and secrets in files that sync or are tracked by git.", .warn),
-        (.medium, "Medium", "Tokens in local config and git-ignored .env files. Normal for development, worth knowing where they are.", .neutral),
-        (.low, "Low", "Passphrase-protected keys and values that look like test data.", .neutral),
+        (.critical, "Critical", "Rotate these first", .bad),
+        (.high, "High", "In shell history, synced, or in git", .warn),
+        (.medium, "Medium", "Normal for development", .neutral),
+        (.low, "Low", "Protected or test values", .neutral),
     ]
 
     var body: some View {
         let findings = model.findings
-        let active = findings.filter { !$0.ignored }
+        let all = findings.filter { !$0.ignored }
+        // A level with nothing left stops filtering.
+        let level = level.flatMap { level in all.contains { $0.severity == level } ? level : nil }
+        let active = all.filter { level == nil || $0.severity == level }
         let ignored = findings.filter(\.ignored)
         // In the order shown, so ⇧-click ranges follow the screen.
         let ordered = ExposureFinding.Level.allCases.flatMap { level in active.filter { $0.severity == level } }
@@ -96,6 +100,7 @@ private struct ExposedView: View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xl) {
+                    if !model.scanning, !all.isEmpty { overview(all, picked: level) }
                     content(active: active, ordered: ordered, order: order, ignored: ignored)
                 }
                 .padding(.horizontal, Space.page + 4)
@@ -116,7 +121,7 @@ private struct ExposedView: View {
     private func content(active: [ExposureFinding], ordered: [ExposureFinding], order: [String],
                          ignored: [ExposureFinding]) -> some View {
         if model.scanning, active.isEmpty {
-            ScanningState(title: "Checked \(model.scanned.formatted()) files…", detail: Paths.tilde(model.scanCurrent))
+            ScanningState(title: "Checked \(model.scanned.formatted()) files…", detail: AppModel.shared.privacy ? nil : Paths.tilde(model.scanCurrent))
                 .frame(minHeight: 300)
         }
         if model.scanning, !active.isEmpty {
@@ -124,35 +129,24 @@ private struct ExposedView: View {
                 ProgressView().controlSize(.mini)
                 Text("Checked \(model.scanned.formatted()) files").monospacedDigit().fixedSize()
                 Text(Paths.tilde(model.scanCurrent)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                    .lineLimit(1).truncationMode(.middle)
+                    .lineLimit(1).truncationMode(.middle).privacyBlur()
             }
             .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
         }
         if !model.scanning, model.exposureLoaded, model.exposure == nil {
-            VStack(spacing: Space.md) {
-                HeroArt("protection", size: 72)
-                Text("Find credentials left on disk").font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
-                Text("Looks through .env files, private keys, tool configs and shell histories in your home folder, iCloud Drive and cloud storage folders.")
-                    .font(.ui(.sm)).foregroundStyle(palette.ink3.color).multilineTextAlignment(.center).frame(maxWidth: 420)
-                Button("Scan Home Folder") { model.scanSecrets() }.buttonStyle(.primary).padding(.top, Space.xs)
+            EmptyState("Find keys left on disk", art: "protection", message: ".env files, private keys, tool configs and shell history.") {
+                Button("Scan Home Folder") { model.scanSecrets() }.buttonStyle(.primary)
             }
-            .frame(maxWidth: .infinity, minHeight: 340)
+            .frame(minHeight: 380)
         }
         if !model.scanning, let report = model.exposure, active.isEmpty {
-            VStack(spacing: Space.md) {
-                HeroArt("protection", size: 72)
-                Text("Nothing exposed in \(report.scanned.formatted()) files").font(.ui(.base, .semibold))
-                    .foregroundStyle(palette.ink.color)
-                Text("No tokens, passwords or unprotected keys in .env files, tool configs, key files or shell histories.")
-                    .font(.ui(.sm)).foregroundStyle(palette.ink3.color).multilineTextAlignment(.center).frame(maxWidth: 420)
-            }
-            .frame(maxWidth: .infinity, minHeight: 300)
+            EmptyState("Nothing exposed", art: "protection", message: "\(report.scanned.formatted()) files checked.").frame(minHeight: 340)
         }
         if ordered.count > 1 {
             let all = order.allSatisfy(checks.has)
             HStack(spacing: Space.sm) {
                 Checkbox(checks.state(of: order), label: "Select all") { checks.set(order, on: !all) }
-                Text("\(LowtideFormat.count(ordered.count, "finding")) · ⇧-click selects a range")
+                Text(LowtideFormat.count(ordered.count, "finding"))
                     .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
             }
             .padding(.leading, Space.sm)
@@ -161,13 +155,9 @@ private struct ExposedView: View {
         ForEach(Self.groups, id: \.0) { level, title, reason, tone in
             let group = active.filter { $0.severity == level }
             if !group.isEmpty {
-                Pane(title) {
+                Pane(title, subtitle: reason) {
                     Badge("\(group.count)", tone: tone)
                 } content: {
-                    Text(reason).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                        .frame(maxWidth: 640, alignment: .leading)
-                        .padding(.horizontal, Space.lg).padding(.bottom, Space.md)
-                    Hairline()
                     RowStack(items: group) { finding in
                         FindingRow(finding: finding, checked: checks.has(finding.id), confirm: $confirm) {
                             checks.toggle(finding.id, in: order)
@@ -188,7 +178,32 @@ private struct ExposedView: View {
                 }
             }
         }
-        QuietNote("Everything stays on this Mac: files are read locally, values never leave the scanner, and only their first few characters are shown.", small: true)
+    }
+
+    /// How many of each, as a bar and a legend that filters.
+    private func overview(_ all: [ExposureFinding], picked: ExposureFinding.Level?) -> some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            LevelBar(findings: all, picked: picked, height: 10)
+            HStack(spacing: Space.xs) {
+                ForEach(ExposureFinding.Level.allCases, id: \.self) { item in
+                    let count = all.count { $0.severity == item }
+                    if count > 0 {
+                        Button {
+                            withAnimation(Motion.base) { level = picked == item ? nil : item }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(LevelBar.color(item, palette).color).frame(width: 7, height: 7)
+                                Text(item.rawValue.capitalized)
+                                Text("\(count)").monospacedDigit().foregroundStyle(palette.ink3.color)
+                            }
+                        }
+                        .buttonStyle(.lowtide(picked == item ? .secondary : .quiet, size: .small))
+                        .accessibilityAddTraits(picked == item ? .isSelected : [])
+                    }
+                }
+            }
+            .padding(.leading, -Space.sm)
+        }
     }
 
     @ViewBuilder
@@ -234,7 +249,7 @@ private struct ExposedView: View {
     private func askForget(_ findings: [ExposureFinding]) {
         confirm = ConfirmRequest(
             title: "Remove from shell history?",
-            message: "Deletes \(LowtideFormat.count(findings.count, "command")) from your shell history. Rotate those secrets too: anything that read the history may already have them. No copy is kept, and shells that are open now may write their own history back when they exit.",
+            message: "Deletes \(LowtideFormat.count(findings.count, "command")) from your shell history, with no copy kept. Rotate those secrets too. Open shells may write them back when they exit.",
             confirm: "Remove the Entries") {
             // All of a history file's lines go in one rewrite.
             let byFile = Dictionary(grouping: findings, by: \.path)
@@ -262,7 +277,6 @@ private struct ExposedView: View {
 /// One finding: what it is, where, why it matters, and the fixes.
 private struct FindingRow: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     @State private var hovering = false
     private var model = ProtectionModel.shared
     let finding: ExposureFinding
@@ -290,11 +304,11 @@ private struct FindingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.md) {
                     Text(finding.label).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).fixedSize()
-                    Text(finding.preview).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                    Text(finding.preview).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).privacyBlur()
                 }
-                Text(privacy ? Paths.tilde(finding.location).replacingOccurrences(of: "/Users/", with: "/Users/•••/") : finding.location)
-                    .font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                    .lineLimit(1).truncationMode(.middle).help(finding.path).textSelection(.enabled)
+                Text(Paths.tilde(finding.location))
+                    .font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                    .lineLimit(1).truncationMode(.middle).help(finding.path.masked).textSelection(.enabled).privacyBlur()
                 let flags = Self.flags(finding)
                 if !flags.isEmpty {
                     HStack(spacing: Space.xs + 2) {
@@ -371,7 +385,7 @@ private struct FindingRow: View {
         let path = finding.path
         confirm = ConfirmRequest(
             title: "Remove from shell history?",
-            message: "Deletes the command on line \(line) of \(Paths.tilde(path)). Rotate the \(finding.label.lowercased()) too: anything that read this file may already have it. No copy is kept, and shells that are open now may write their own history back when they exit.",
+            message: "Deletes the command on line \(line) of \(Paths.tilde(path)), with no copy kept. Rotate the \(finding.label.lowercased()) too. Open shells may write it back when they exit.",
             confirm: "Remove the Entry") {
             Task {
                 do {

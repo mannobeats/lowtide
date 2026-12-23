@@ -28,7 +28,7 @@ struct ManagerPicker: View {
             .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
         Picker("Package manager", selection: Binding(get: { model.inventoryManager ?? "" },
                                                      set: { model.inventoryManager = $0.isEmpty ? nil : $0 })) {
-            Text("All package managers").tag("")
+            Text("All managers").tag("")
             Divider()
             ForEach(owners, id: \.key) { id, name in Text(name).tag(id) }
         }
@@ -42,9 +42,40 @@ struct ManagerPicker: View {
 /// when the inspector narrows the list.
 enum ToolColumns {
     static let nameMin: CGFloat = 120
+    /// Always-visible scroll bars take their width from the rows.
+    static var scroller: CGFloat {
+        NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
     static let versionRange: ClosedRange<CGFloat> = 64...150
     static let latestRange: ClosedRange<CGFloat> = 88...170
     static let ownerRange: ClosedRange<CGFloat> = 80...150
+}
+
+/// A list and, when something is chosen, its details beside it, inside the
+/// page: the window never has to find room it doesn't have.
+private struct DetailBeside<Content: View, Detail: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let open: Bool
+    @ViewBuilder var content: Content
+    @ViewBuilder var detail: Detail
+    @State private var width: CGFloat = 900
+
+    var body: some View {
+        HStack(spacing: Space.md) {
+            content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            if open {
+                detail
+                    .frame(width: min(max(width * 0.46, 260), 360))
+                    .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
+                    .card()
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .padding(.horizontal, Space.page + 4)
+        .padding(.bottom, Space.lg)
+        .animation(Motion.spring(reduceMotion), value: open)
+    }
 }
 
 /// Uninstall confirmation wording for one package or several.
@@ -119,21 +150,21 @@ private struct AllInventory: View {
                                    .package: owned.filter { $0.itemType == .package }.count])
                     .fixedSize()
             } trailing: {
-                FilterField(text: $query, prompt: "Search installed tools")
+                FilterField(text: $query, prompt: "Search")
                     .focused($searchFocused)
                     // ⌘F focuses the search.
                     .background { Button("") { searchFocused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true) }
             }
             .padding(.horizontal, Space.page + 4)
             .padding(.bottom, Space.md)
-            content(visible)
-        }
-        .inspector(isPresented: Binding(get: { selectedItem != nil }, set: { if !$0 { selection = nil } })) {
-            if let item = selectedItem {
-                PackageDetailsPanel(item: item, onUpdate: {
-                    ToolUpdateQueue.shared.enqueue([ToolUpdateQueue.Target(item)])
-                }, onUninstall: { UninstallCopy.ask([item], confirm: &confirm) }, onClose: { selection = nil })
-                .inspectorColumnWidth(min: 320, ideal: 370, max: 520)
+            DetailBeside(open: selectedItem != nil) {
+                content(visible)
+            } detail: {
+                if let item = selectedItem {
+                    PackageDetailsPanel(item: item, onUpdate: {
+                        ToolUpdateQueue.shared.enqueue([ToolUpdateQueue.Target(item)])
+                    }, onUninstall: { UninstallCopy.ask([item], confirm: &confirm) }, onClose: { selection = nil })
+                }
             }
         }
         .confirmation($confirm)
@@ -153,17 +184,18 @@ private struct AllInventory: View {
             VStack(spacing: 0) {
                 HStack(spacing: Space.md) {
                     Text("Name").frame(minWidth: ToolColumns.nameMin, maxWidth: .infinity, alignment: .leading)
-                    Text("Managed by").frame(minWidth: ToolColumns.ownerRange.lowerBound, maxWidth: ToolColumns.ownerRange.upperBound, alignment: .leading)
+                    if selectedItem == nil { Text("Managed by").frame(minWidth: ToolColumns.ownerRange.lowerBound, maxWidth: ToolColumns.ownerRange.upperBound, alignment: .leading) }
                     Text("Version").frame(minWidth: ToolColumns.versionRange.lowerBound, maxWidth: ToolColumns.versionRange.upperBound, alignment: .trailing)
                     Color.clear.frame(width: 12)
                 }
                 .font(.ui(.xs, .medium)).foregroundStyle(palette.ink3.color)
                 // The List insets its rows 8 pt more than its own row insets.
                 .padding(.horizontal, Space.xl + Space.xs)
+                .padding(.trailing, ToolColumns.scroller)
                 .frame(height: 30)
                 Hairline()
                 List(visible, selection: $selection) { item in
-                    InventoryRow(item: item)
+                    InventoryRow(item: item, narrow: selectedItem != nil)
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.sm, bottom: 0, trailing: Space.sm))
                         .listRowSeparator(.hidden)
                         .contextMenu { menu(item) }
@@ -174,8 +206,6 @@ private struct AllInventory: View {
             }
             .clipShape(.rect(cornerRadius: Radius.lg))
             .card()
-            .padding(.horizontal, Space.page + 4)
-            .padding(.bottom, Space.lg)
         }
     }
 
@@ -197,6 +227,8 @@ private struct AllInventory: View {
 private struct InventoryRow: View {
     @Environment(\.palette) private var palette
     let item: InventoryItem
+    /// The details are open: who manages it is said there.
+    let narrow: Bool
 
     var body: some View {
         HStack(spacing: Space.md) {
@@ -210,8 +242,10 @@ private struct InventoryRow: View {
                 }
             }
             .frame(minWidth: ToolColumns.nameMin, maxWidth: .infinity, alignment: .leading)
-            Text(item.ownerName).font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                .frame(minWidth: ToolColumns.ownerRange.lowerBound, maxWidth: ToolColumns.ownerRange.upperBound, alignment: .leading)
+            if !narrow {
+                Text(item.ownerName).font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                    .frame(minWidth: ToolColumns.ownerRange.lowerBound, maxWidth: ToolColumns.ownerRange.upperBound, alignment: .leading)
+            }
             Text(item.package.currentVersion.isEmpty ? "–" : item.package.currentVersion)
                 .font(.mono(.xs)).monospacedDigit()
                 .foregroundStyle((item.package.needsUpdate ? palette.warn : palette.ink2).color)
@@ -265,7 +299,7 @@ struct SourcePage: View {
             page(source)
         } else {
             EmptyState("Package manager not found", symbol: "shippingbox",
-                       message: "Lowtide can't find this package manager on your Mac any more.") {
+                       message: "Lowtide can't find this package manager on your Mac anymore.") {
                 Button("Show Everything") { model.inventoryManager = nil }.buttonStyle(.secondary)
             }
         }
@@ -298,7 +332,7 @@ struct SourcePage: View {
                 Segmented($outdatedOnly, [(false, "All"), (true, "Outdated")], counts: [false: all.count, true: outdated])
                     .fixedSize()
             } trailing: {
-                FilterField(text: $query, prompt: "Filter packages")
+                FilterField(text: $query, prompt: "Search")
                     .focused($searchFocused)
                     // ⌘F focuses the filter.
                     .background { Button("") { searchFocused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true) }
@@ -308,10 +342,18 @@ struct SourcePage: View {
             OperationsPane(sourceID: sourceID)
                 .padding(.horizontal, Space.page + 4)
                 .padding(.bottom, queue.jobs.contains { $0.target.sourceID == sourceID } ? Space.md : 0)
-            content(scan: scan, visible: visible)
+            DetailBeside(open: detailItem != nil) {
+                content(scan: scan, visible: visible)
+            } detail: {
+                if let item = detailItem {
+                    PackageDetailsPanel(item: item, onUpdate: {
+                        queue.enqueue([ToolUpdateQueue.Target(item)])
+                    }, onUninstall: { UninstallCopy.ask([item], confirm: &confirm) }, onClose: { detailsClosed = true })
+                }
+            }
         }
         .overlay(alignment: .bottom) {
-            ToolSelectionBar(count: chosen.count > 1 ? chosen.count : 0, noun: ("package", "packages"), clear: { selection = [] }) {
+            SelectionBar(count: chosen.count > 1 ? chosen.count : 0, noun: "package", clear: { selection = [] }) {
                 let updatable = chosen.filter(\.package.canUpdate)
                 if !updatable.isEmpty {
                     Button("Update \(updatable.count)", systemImage: "arrow.up") {
@@ -325,15 +367,8 @@ struct SourcePage: View {
                         .buttonStyle(.lowtide(.destructive, size: .small))
                 }
             }
+            .padding(Space.lg)
             .animation(Motion.spring, value: chosen.count > 1)
-        }
-        .inspector(isPresented: Binding(get: { detailItem != nil }, set: { if !$0 { detailsClosed = true } })) {
-            if let item = detailItem {
-                PackageDetailsPanel(item: item, onUpdate: {
-                    queue.enqueue([ToolUpdateQueue.Target(item)])
-                }, onUninstall: { UninstallCopy.ask([item], confirm: &confirm) }, onClose: { detailsClosed = true })
-                .inspectorColumnWidth(min: 320, ideal: 370, max: 520)
-            }
         }
         .onChange(of: selection) { detailsClosed = false }
         .confirmation($confirm)
@@ -375,15 +410,16 @@ struct SourcePage: View {
                     Text("Installed").frame(minWidth: ToolColumns.versionRange.lowerBound, maxWidth: ToolColumns.versionRange.upperBound, alignment: .trailing)
                     Color.clear.frame(width: 14, height: 1)
                     Text("Available").frame(minWidth: ToolColumns.latestRange.lowerBound, maxWidth: ToolColumns.latestRange.upperBound, alignment: .leading)
-                    Color.clear.frame(width: 56, height: 1)
+                    if detailItem == nil { Color.clear.frame(width: 56, height: 1) }
                 }
                 .font(.ui(.xs, .medium)).foregroundStyle(palette.ink3.color)
                 // The List insets its rows 8 pt more than its own row insets.
                 .padding(.horizontal, Space.xl + Space.xs)
+                .padding(.trailing, ToolColumns.scroller)
                 .frame(height: 30)
                 Hairline()
                 List(visible, selection: $selection) { item in
-                    ToolPackageRow(item: item, selectionCount: selection.contains(item.id) ? selection.count : 1,
+                    ToolPackageRow(item: item, selectionCount: selection.contains(item.id) ? selection.count : 1, narrow: detailItem != nil,
                                    update: { update(item) }, uninstall: { uninstall(item) })
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.sm, bottom: 0, trailing: Space.sm))
                         .listRowSeparator(.hidden)
@@ -408,8 +444,6 @@ struct SourcePage: View {
             }
             .clipShape(.rect(cornerRadius: Radius.lg))
             .card()
-            .padding(.horizontal, Space.page + 4)
-            .padding(.bottom, Space.lg)
         }
     }
 
@@ -457,13 +491,16 @@ struct ToolPackageRow: View {
     let item: InventoryItem
     /// How many packages the actions act on: the selection when this row is in it.
     let selectionCount: Int
+    /// The details are open, with the actions in them.
+    let narrow: Bool
     let update: () -> Void
     let uninstall: () -> Void
     @State private var hovering = false
 
-    init(item: InventoryItem, selectionCount: Int, update: @escaping () -> Void, uninstall: @escaping () -> Void) {
+    init(item: InventoryItem, selectionCount: Int, narrow: Bool, update: @escaping () -> Void, uninstall: @escaping () -> Void) {
         self.item = item
         self.selectionCount = selectionCount
+        self.narrow = narrow
         self.update = update
         self.uninstall = uninstall
     }
@@ -493,7 +530,7 @@ struct ToolPackageRow: View {
             Image(systemName: "arrow.right").font(.system(size: 10, weight: .medium))
                 .foregroundStyle(palette.warn.color).opacity(package.outdated ? 1 : 0).frame(width: 14)
             latest(job).frame(minWidth: ToolColumns.latestRange.lowerBound, maxWidth: ToolColumns.latestRange.upperBound, alignment: .leading)
-            HStack(spacing: 2) {
+            if !narrow { HStack(spacing: 2) {
                 if package.canUpdate {
                     IconButton("arrow.up", help: package.latestVersion.map { "Update to \($0)" } ?? "Update", action: update)
                         .disabled(busy)
@@ -504,7 +541,7 @@ struct ToolPackageRow: View {
                 }
             }
             .opacity(hovering ? 1 : 0)
-            .frame(width: 56, alignment: .trailing)
+            .frame(width: 56, alignment: .trailing) }
         }
         .padding(.horizontal, Space.sm)
         .frame(minHeight: 44)

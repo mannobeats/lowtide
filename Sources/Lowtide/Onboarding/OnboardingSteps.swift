@@ -68,7 +68,7 @@ final class MacReading {
 }
 
 /// The tile's own small switch: the whole tile is the control, this only
-/// shows its state (in the brand colour whether or not the window is key).
+/// shows its state (in the brand color whether or not the window is key).
 private struct TileSwitch: View {
     @Environment(\.palette) private var palette
     let on: Bool
@@ -89,12 +89,12 @@ private struct TileSwitch: View {
 private struct StepTitle: View {
     @Environment(\.palette) private var palette
     let title: String
-    let line: String
+    var line: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text(title).font(.title(.xl)).foregroundStyle(palette.ink.color)
-            Text(line).font(.ui(.sm)).foregroundStyle(palette.ink3.color).frame(maxWidth: 560, alignment: .leading)
+            Text(title).font(.title(.xxl)).tracking(-0.5).foregroundStyle(palette.ink.color)
+            if let line { Text(line).font(.ui(.sm)).foregroundStyle(palette.ink3.color) }
         }
     }
 }
@@ -138,7 +138,6 @@ struct WelcomeStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxl) {
-            Spacer(minLength: 40)
             sentence
                 .font(.system(size: 36, weight: .medium))
                 .tracking(-0.4)
@@ -146,7 +145,7 @@ struct WelcomeStep: View {
                 .frame(maxWidth: 760, alignment: .leading)
                 .animation(.easeOut(duration: 0.5), value: reading.settled)
                 .contentTransition(.numericText())
-            Text(reading.took.map { "Read on this Mac in \(Self.duration($0)). Nothing was sent anywhere." } ?? " ")
+            Text(reading.took.map { "Read in \(Self.duration($0)). None of it left this Mac." } ?? " ")
                 .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                 .opacity(reading.took == nil ? 0 : 1)
                 .animation(.easeOut(duration: 0.6).delay(0.3), value: reading.took != nil)
@@ -205,45 +204,7 @@ struct WelcomeStep: View {
     }
 }
 
-struct UsesStep: View {
-    @Environment(\.palette) private var palette
-    let progress: SetupProgress
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xxl) {
-            StepTitle(title: "What do you use this Mac for?",
-                      line: "Pick any that fit. They decide what's switched on to start with; you can change all of it later.")
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.md), GridItem(.flexible(), spacing: Space.md)], spacing: Space.md) {
-                ForEach(Array(Profile.all.enumerated()), id: \.element.id) { index, profile in
-                    let on = progress.picked.contains(profile.id)
-                    Button { progress.pick(profile.id) } label: {
-                        HStack(alignment: .top, spacing: Space.lg) {
-                            NavIcon(profile.glyph, filled: on, size: 20).foregroundStyle((on ? palette.brand : palette.ink3).color)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(profile.label).font(.ui(.base)).foregroundStyle(palette.ink.color)
-                                Text(profile.line).font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                                Text(profile.features.compactMap { id in Feature.all.first { $0.id == id }?.label }.joined(separator: "   "))
-                                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.top, Space.sm)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.brand.color)
-                                .opacity(on ? 1 : 0)
-                        }
-                        .padding(Space.xl)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(ChoiceCard(on: on))
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                    .rise(index)
-                }
-            }
-            .frame(maxWidth: 760)
-        }
-    }
-}
-
+/// What to switch on: a use picks a set at once, a tile picks one.
 struct FeaturesStep: View {
     @Environment(\.palette) private var palette
     let progress: SetupProgress
@@ -251,28 +212,44 @@ struct FeaturesStep: View {
 
     var body: some View {
         let chosen = progress.effective
-        let count = Feature.all.filter { chosen[$0.id] == true }.count
         VStack(alignment: .leading, spacing: Space.xl) {
-            StepTitle(title: "Choose what Lowtide does",
-                      line: "\(count) of \(Feature.all.count) on. Each space you switch on joins the sidebar; extensions live in the menu bar and everywhere.")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.md), count: 4), spacing: Space.md) {
+            StepTitle(title: "What should Lowtide do?")
+            HStack(spacing: Space.sm) {
+                ForEach(Profile.all) { profile in
+                    let on = progress.picked.contains(profile.id)
+                    Button { progress.pick(profile.id) } label: {
+                        HStack(spacing: 6) {
+                            NavIcon(profile.glyph, filled: on, size: 14)
+                            Text(profile.label).font(.ui(.sm))
+                        }
+                        .foregroundStyle((on ? palette.brand : palette.ink2).color)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background((on ? palette.brandSoft : palette.fill).color, in: .capsule)
+                        .overlay { Capsule().strokeBorder((on ? palette.brand : palette.line).color) }
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .animation(Motion.fast, value: progress.picked)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.md)], spacing: Space.md) {
                 ForEach(Array(Feature.all.enumerated()), id: \.element.id) { index, feature in
                     let on = chosen[feature.id] == true
                     Button { progress.toggle(feature) } label: {
                         VStack(alignment: .leading, spacing: Space.sm) {
-                            HStack(alignment: .top, spacing: 10) {
-                                NavIcon(feature.glyph, filled: on, size: 16).foregroundStyle((on ? palette.brand : palette.ink3).color)
-                                Text(feature.label).font(.ui(.sm)).foregroundStyle((on ? palette.ink : palette.ink2).color)
+                            HStack {
+                                NavIcon(feature.glyph, filled: on, size: 18).foregroundStyle((on ? palette.brand : palette.ink3).color)
                                 Spacer(minLength: 0)
                                 TileSwitch(on: on)
                             }
-                            Text(feature.blurb).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: Space.md)
-                            preview(feature).font(.ui(.xs)).foregroundStyle((on ? palette.ink2 : palette.ink3).color)
+                            Spacer(minLength: Space.xs)
+                            Text(feature.label).font(.ui(.sm, .medium)).foregroundStyle((on ? palette.ink : palette.ink2).color).lineLimit(1)
+                            preview(feature).font(.ui(.xs)).foregroundStyle((on ? palette.ink2 : palette.ink3).color).lineLimit(1).frame(height: 20)
                         }
                         .padding(Space.lg)
-                        .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -291,137 +268,66 @@ struct FeaturesStep: View {
         case .space(.apps):
             if let apps = reading.apps {
                 HStack(spacing: 3) {
-                    ForEach(apps.prefix(6), id: \.path) { FileIcon(path: $0.path, size: 18) }
-                    Text("+\(max(0, apps.count - 6))").monospacedDigit().padding(.leading, 2)
+                    ForEach(apps.prefix(4), id: \.path) { FileIcon(path: $0.path, size: 18) }
+                    Text("+\(max(0, apps.count - 4))").monospacedDigit().padding(.leading, 2)
                 }
             } else {
                 Text("Every app on this Mac")
             }
         case .space(.cleanup):
             if let storage = reading.storage, storage.total > 0 {
-                VStack(alignment: .leading, spacing: 5) {
-                    Meter(value: Double(storage.total - storage.available) / Double(storage.total), tone: .neutral, height: 4)
-                    Text("\(LowtideKitFormat.bytes(storage.available)) free of \(LowtideKitFormat.bytes(storage.total))").monospacedDigit()
-                }
+                Text("\(LowtideKitFormat.bytes(storage.available)) free").monospacedDigit()
             } else {
                 Text("Your disk, folder by folder")
             }
-        case .space(.protection): Text("Who can use your camera, mic and files")
+        case .space(.protection): Text("Camera, mic and files")
         case .space(.network):
             if let online = reading.online, online >= 0 { Text("\(online) \(online == 1 ? "app" : "apps") online now").monospacedDigit() } else {
                 Text("Every app’s connections")
             }
         case .space(.system):
-            Text(reading.memoryUsed.map { "\(LowtideKitFormat.bytes($0)) of memory in use" } ?? reading.chip ?? "…").monospacedDigit()
+            Text(reading.memoryUsed.map { "\(LowtideKitFormat.bytes($0)) in use" } ?? reading.chip ?? "…").monospacedDigit()
         case .space(.developer):
-            Text(reading.tools.isEmpty ? "Terminal, SSH and your toolchain" : "\(reading.tools.prefix(3).joined(separator: ", ")) found")
+            Text(reading.tools.isEmpty ? "Terminal, SSH, toolchain" : "\(reading.tools.prefix(3).joined(separator: ", ")) found")
         case .extension(.commandbar):
             HStack(spacing: 3) {
                 ForEach(Array(BarSettings.shared.prefs.hotkey.glyphs.enumerated()), id: \.offset) { KeyCap(keys: $0.element) }
-                Text("from any app").padding(.leading, 2)
             }
         case .extension(.widgets):
-            Text(reading.memoryUsed.map { "CPU · \(LowtideKitFormat.bytes($0)) · network" } ?? "CPU · memory · network").font(.mono(.xxs))
-        case .extension(.menubar): Text("Hidden icons a click away")
-        case .extension(.dictation): Text("Hold a key, speak, it’s typed")
+            Text(reading.memoryUsed.map { "CPU · \(LowtideKitFormat.bytes($0))" } ?? "CPU · memory").font(.mono(.xs))
+        case .extension(.menubar): Text("Hide the clutter")
+        case .extension(.dictation): Text("Hold a key and speak")
         default: EmptyView()
         }
     }
 }
 
-/// The themes, picked here and kept in Settings › Appearance.
+/// The theme, and the shortcut that opens the command bar, tried right here.
 struct LookStep: View {
     @Environment(\.palette) private var palette
-    @Bindable private var themes = ThemeStore.shared
+    let bar: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxl) {
-            StepTitle(title: "Pick a look", line: "Automatic follows your Mac: Situation in dark mode, Paper in light. Switch any time in Settings.")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: Space.md)], alignment: .leading, spacing: Space.md) {
-                swatch(ThemeStore.automatic, "Automatic", palettes: [Palette.fallback], index: 0)
-                ForEach(Array(themes.themes.enumerated()), id: \.element.id) { index, theme in
-                    swatch(theme.id, theme.name, palettes: Palette(theme).map { [$0] } ?? [], index: index + 1)
-                }
-            }
-            .frame(maxWidth: 820)
-        }
-    }
-
-    private func swatch(_ id: String, _ name: String, palettes: [Palette], index: Int) -> some View {
-        let selected = themes.choice == id
-        let p = palettes.first ?? palette
-        return Button { withAnimation(Motion.base) { themes.choice = id } } label: {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                ZStack(alignment: .bottomLeading) {
-                    RoundedRectangle(cornerRadius: Radius.md).fill(p.bg.color)
-                    VStack(alignment: .leading, spacing: 5) {
-                        RoundedRectangle(cornerRadius: 2).fill(p.ink.color).frame(width: 56, height: 6)
-                        RoundedRectangle(cornerRadius: 2).fill(p.ink3.color).frame(width: 36, height: 5)
-                        HStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 2).fill(p.brand.color).frame(width: 28, height: 8)
-                            RoundedRectangle(cornerRadius: 2).fill(p.surface.color).frame(width: 18, height: 8)
+            StepTitle(title: "Make it yours")
+            ThemePicker().rise(0)
+            if bar {
+                PrefsGroup("Command bar") {
+                    ShortcutRows()
+                    PrefsRow("Try it") {
+                        Button("Open the Bar") {
+                            CommandBarPanel.shared.start()
+                            CommandBarPanel.shared.show()
                         }
+                        .buttonStyle(.lowtide(.secondary, size: .small))
                     }
-                    .padding(10)
                 }
-                .frame(height: 72)
-                HStack(spacing: 5) {
-                    Text(name).font(.ui(.xs)).foregroundStyle((selected ? palette.ink : palette.ink3).color)
-                    if selected { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(palette.brand.color) }
-                }
-                .padding(.horizontal, 2)
-            }
-            .padding(6)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .modifier(ChoiceCard(on: selected))
-        .rise(index)
-    }
-}
-
-/// The bar's shortcut, set and tried here, so it works the moment setup ends.
-struct BarStep: View {
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xl) {
-            StepTitle(title: "Your command bar",
-                      line: "One shortcut opens it over any app: apps, files, settings, quick answers, and questions about this Mac.")
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: Space.xl) {
-                    Text("Shortcut").font(.ui(.sm)).foregroundStyle(palette.ink.color).frame(width: 112, alignment: .leading).padding(.top, 5)
-                    ShortcutSetup(alignment: .leading)
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, Space.lg)
-                .hairline(.top)
-                .rise(0)
-                HStack(spacing: Space.xl) {
-                    Text("Try it").font(.ui(.sm)).foregroundStyle(palette.ink.color).frame(width: 112, alignment: .leading)
-                    Button("Open the Bar") {
-                        if !ExtensionState.isOn(.commandbar) { CommandBarPanel.shared.start() }
-                        CommandBarPanel.shared.show()
-                    }
-                    .buttonStyle(.secondary)
-                    HStack(spacing: 4) {
-                        Text("or press")
-                        ForEach(Array(BarSettings.shared.prefs.hotkey.glyphs.enumerated()), id: \.offset) { KeyCap(keys: $0.element) }
-                        Text("in any app")
-                    }
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, Space.lg)
-                .hairline(.top)
                 .rise(1)
             }
-            .frame(maxWidth: 760)
         }
-        .onAppear {
-            // The shortcut works while setup runs, so it can be tried.
-            CommandBarPanel.shared.start()
-        }
+        .frame(maxWidth: 720)
+        // The shortcut works while setup runs, so it can be tried.
+        .onAppear { if bar { CommandBarPanel.shared.start() } }
     }
 }
 
@@ -431,8 +337,7 @@ struct AllowStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            StepTitle(title: "Allow what your choices need",
-                      line: "Allow them once, here, and macOS won’t stop you later to ask. Nothing leaves this Mac.")
+            StepTitle(title: "Allow these once", line: "So nothing interrupts you later.")
             VStack(spacing: 0) {
                 ForEach(Array(needed.enumerated()), id: \.element.0) { index, item in
                     if index > 0 { Hairline() }
@@ -447,6 +352,7 @@ struct AllowStep: View {
     }
 }
 
+/// The last screen: the shortcut to remember, and whether it opens by itself.
 struct ReadyStep: View {
     @Environment(\.palette) private var palette
     let on: [Feature]
@@ -454,52 +360,35 @@ struct ReadyStep: View {
     @State private var problem: String?
 
     var body: some View {
-        let spaces = on.filter { if case .space = $0.kind { true } else { false } }
+        let hotkey = BarSettings.shared.prefs.hotkey
         VStack(alignment: .leading, spacing: Space.xl) {
-            StepTitle(title: "Ready to watch this Mac",
-                      line: "Home and \(spaces.count) \(spaces.count == 1 ? "space" : "spaces") in your sidebar. Run setup again from ⌘K any time.")
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xxl), GridItem(.flexible(), spacing: Space.xxl)], spacing: 0) {
-                ForEach(Array(on.enumerated()), id: \.element.id) { index, feature in
-                    HStack(alignment: .top, spacing: Space.md) {
-                        NavIcon(feature.glyph, size: 16).foregroundStyle(palette.brand.color).padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(feature.label).font(.ui(.sm)).foregroundStyle(palette.ink.color)
-                            Text(feature.blurb).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            Logo(size: 72).rise(0)
+            StepTitle(title: "Your Mac is in good hands").rise(1)
+            VStack(alignment: .leading, spacing: Space.lg) {
+                if on.contains(where: { $0.kind == .extension(.commandbar) }), BarSettings.shared.prefs.hotkeyEnabled {
+                    HStack(spacing: Space.xs) {
+                        ForEach(Array(hotkey.glyphs.enumerated()), id: \.offset) { KeyCap(keys: $0.element) }
+                        Text("opens the command bar, anywhere").font(.ui(.sm)).foregroundStyle(palette.ink2.color).padding(.leading, Space.xs)
+                    }
+                }
+                PrefsGroup {
+                    PrefsRow("Open at login", hint: problem ?? (LoginItem.needsApproval ? "Waiting for your approval in Login Items" : nil)) {
+                        if LoginItem.needsApproval {
+                            Button("Login Items") { LoginItem.openSettings() }.buttonStyle(.lowtide(.secondary, size: .small))
                         }
-                        Spacer(minLength: 0)
+                        PrefsSwitch("Open at login", isOn: $openAtLogin)
                     }
-                    .padding(.vertical, Space.md)
-                    .hairline(.top)
-                    .rise(index)
                 }
+                .frame(maxWidth: 420)
             }
-            .frame(maxWidth: 760)
-            HStack(spacing: Space.lg) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Open at login").font(.ui(.base)).foregroundStyle(palette.ink.color)
-                    Text(LoginItem.needsApproval ? "Waiting for your approval in Login Items."
-                        : "Starts in the menu bar, window closed, and keeps watching.")
-                        .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    if let problem { Text(problem).font(.ui(.xs)).foregroundStyle(palette.bad.color) }
-                }
-                Spacer()
-                if LoginItem.needsApproval {
-                    Button("Login Items") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!)
-                    }
-                    .buttonStyle(.secondary)
-                }
-                Toggle("Open at login", isOn: $openAtLogin).labelsHidden().toggleStyle(.switch)
-                    .onChange(of: openAtLogin) { _, on in
-                        do { try LoginItem.set(on) } catch {
-                            problem = error.localizedDescription
-                            openAtLogin = LoginItem.isOn
-                        }
-                    }
+            .rise(2)
+        }
+        .onChange(of: openAtLogin) { _, wanted in
+            guard wanted != LoginItem.isOn else { return }
+            do { try LoginItem.set(wanted) } catch {
+                problem = error.localizedDescription
+                openAtLogin = LoginItem.isOn
             }
-            .padding(.top, Space.lg)
-            .hairline(.top)
-            .frame(maxWidth: 760)
         }
     }
 }

@@ -18,10 +18,10 @@ public enum SnippetRuns {
         return resolution.hosts.filter { ids.contains($0.id) || inGroups.contains($0.id) }
     }
 
-    /// "Local · 3 hosts", or what to do when nothing is saved.
+    /// "This Mac · 3 hosts", or what to do when nothing is saved.
     public static func summary(_ targets: Set<SnippetTarget>, in resolution: HostResolution) -> String {
         var labels: [String] = []
-        if targets.contains(.local) { labels.append("Local") }
+        if targets.contains(.local) { labels.append("This Mac") }
         if targets.contains(.allHosts) {
             labels.append("All hosts (\(resolution.hosts.count))")
         } else {
@@ -77,6 +77,32 @@ public enum SnippetRuns {
             self.output = output
             self.started = started
             self.ended = ended
+        }
+    }
+
+    /// One run of a snippet over all its targets.
+    public struct Run: Equatable, Sendable, Identifiable {
+        public let id: UUID
+        public let started: Date
+        public private(set) var results: [Result]
+
+        public init(id: UUID = UUID(), started: Date = Date(), results: [Result]) {
+            self.id = id
+            self.started = started
+            self.results = results
+        }
+
+        public var finished: Bool { results.allSatisfy { $0.state != .running } }
+        public var succeeded: Int { results.filter { $0.state == .succeeded }.count }
+        public var failed: Int { results.filter { $0.state != .succeeded && $0.state != .running }.count }
+
+        /// Takes in what a target said. A run started again meanwhile is
+        /// another run: the first one's late answers aren't its own.
+        public mutating func land(_ target: String, of run: UUID, state: Result.State, output: String, at date: Date = Date()) {
+            guard run == id, let index = results.firstIndex(where: { $0.id == target }) else { return }
+            results[index].state = state
+            results[index].output = output
+            results[index].ended = date
         }
     }
 

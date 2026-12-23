@@ -15,8 +15,16 @@ public enum Paths {
         return FileManager.default.homeDirectoryForCurrentUser
     }
 
-    private static var override: URL? {
-        ProcessInfo.processInfo.environment["LOWTIDE_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    private static let override = root(environment: ProcessInfo.processInfo.environment, bundle: Bundle.main.bundleIdentifier)
+
+    /// A test copy keeps to its own folder even without `LOWTIDE_HOME`: macOS
+    /// starts an app with menu bar items again after it's killed, and that
+    /// launch has none of the environment the scripts gave it.
+    static func root(environment: [String: String], bundle: String?) -> URL? {
+        if let set = environment["LOWTIDE_HOME"] { return URL(fileURLWithPath: set, isDirectory: true) }
+        let mark = "\(bundleID).test-"
+        guard let bundle, bundle.hasPrefix(mark) else { return nil }
+        return home.appending(path: "Library/Developer/Lowtide/home-\(bundle.dropFirst(mark.count))")
     }
 
     /// `~/Library/Application Support/dev.lowtide.app`.

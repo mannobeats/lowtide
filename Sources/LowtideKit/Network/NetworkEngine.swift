@@ -17,6 +17,9 @@ public final class NetworkEngine: Sendable {
     private struct Control {
         var sampler: Task<Void, Never>?
         var signer: Task<Void, Never>?
+        /// The sampler's and the signer's waits: cancelled to wake them.
+        var nap: Task<Void, Never>?
+        var signerNap: Task<Void, Never>?
         var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     }
 
@@ -28,11 +31,17 @@ public final class NetworkEngine: Sendable {
     static let frameEdges = 48
     /// "Busiest" ranks by bytes moved over this window.
     static let windowMs: Millis = 5 * 60_000
-    /// Snapshot spacing. Each `nettop` snapshot costs ~0.35 s of CPU, so it
-    /// runs often only while someone is looking.
-    static let watchedMs: Millis = 3_000
+    /// Snapshot spacing: while a page shows it, otherwise, and while an
+    /// install is followed.
+    static let watchedMs: Millis = 2_000
     static let backgroundMs: Millis = 10_000
     static let boostedMs: Millis = 1_000
+    /// `nettop` costs a quarter of a second of CPU a time, so it only fills
+    /// in what the kernel doesn't show this app (the system's own processes).
+    static let nettopWatchedMs: Millis = 15_000
+    static let nettopBackgroundMs: Millis = 60_000
+    /// Someone looked at network data this recently: sample as watched.
+    static let demandMs: Millis = 5_000
 
     public init(geo: GeoIP = .shared) {
         self.geo = geo
@@ -57,6 +66,8 @@ public final class NetworkEngine: Sendable {
             control.signer?.cancel()
             control.sampler = nil
             control.signer = nil
+            control.nap?.cancel()
+            control.signerNap?.cancel()
         }
         // Quitting: the capture thread ends with the process.
         state.withLock { $0.capture }?.stop()
@@ -66,11 +77,26 @@ public final class NetworkEngine: Sendable {
     public var running: Bool { control.withLock { $0.sampler != nil } }
 
     /// A page that shows network data is on screen: sample every few seconds.
-    public func demand() { demandAt.store(.now, ordering: .relaxed) }
+    public func demand() {
+        let now = Millis.now
+        let last = demandAt.exchange(now, ordering: .relaxed)
+        // The first look doesn't wait out the background pace.
+        if now - last >= Self.demandMs { control.withLock { $0.nap?.cancel() } }
+    }
 
     /// Follows a running command closely for the next few seconds (short
     /// connections of an installer are caught).
-    public func boost() { boostUntil.store(.now + 3_000, ordering: .relaxed) }
+    public func boost() {
+        let now = Millis.now
+        if boostUntil.exchange(now + 3_000, ordering: .relaxed) < now { control.withLock { $0.nap?.cancel() } }
+    }
+
+    /// Sleeps until `ms` pass or something cancels the nap.
+    private func sleep(_ ms: Millis, _ slot: WritableKeyPath<Control, Task<Void, Never>?>) async {
+        let nap = Task { _ = try? await Task.sleep(for: .milliseconds(max(ms, 50))) }
+        control.withLock { $0[keyPath: slot] = nap }
+        await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
+    }
 
     /// A signal after every snapshot.
     public func updates() -> AsyncStream<Void> {
@@ -95,28 +121,54 @@ public final class NetworkEngine: Sendable {
             state.ledger.loaded = true
             state.ledger.savedAt = .now
         }
-        var last: Millis = 0
-        var first = true
+        let sockets = SocketStats()
+        defer { sockets?.stop() }
+        let me = getuid()
+        // Each source keeps its own clock: a failed read makes the next one's
+        // bytes span both intervals, not one.
+        var read: Millis = 0, tried: Millis = 0
+        var nettopRead: Millis = 0, nettopTried: Millis = 0
+        var system: [NettopRow] = []
         while !Task.isCancelled {
             let now = Millis.now
-            let every = now < boostUntil.load(ordering: .relaxed) ? Self.boostedMs
-                : now - demandAt.load(ordering: .relaxed) < 5_000 ? Self.watchedMs : Self.backgroundMs
-            if now - last >= every {
+            let boosted = now < boostUntil.load(ordering: .relaxed)
+            let watched = now - demandAt.load(ordering: .relaxed) < Self.demandMs
+            let every = boosted ? Self.boostedMs : watched ? Self.watchedMs : Self.backgroundMs
+            guard now - tried >= every else {
+                await sleep(every - (now - tried), \.nap)
+                continue
+            }
+            tried = now
+            let own = await sockets?.snapshot()
+            let nettopEvery = own == nil ? max(every, 3_000) : watched ? Self.nettopWatchedMs : Self.nettopBackgroundMs
+            for index in system.indices { system[index].over = 0 }
+            if now - nettopTried >= nettopEvery {
+                nettopTried = now
                 do {
                     let out = try await Shell.run("/usr/bin/nettop", Nettop.arguments, timeout: .seconds(20))
                     guard !Task.isCancelled else { break }
-                    let rows = Nettop.parse(out.stdout)
-                    // The first snapshot seeds byte counters; rates start with the second.
-                    commit(rows, first: first, elapsed: max(1, now - last), now: .now)
-                    first = false
-                    save(force: false)
-                    notify()
+                    system = Nettop.parse(out.stdout)
+                    if own != nil {
+                        var owners: [Int32: Bool] = [:]
+                        system.removeAll { row in
+                            if let known = owners[row.pid] { return known }
+                            let mine = ProcTable.entry(row.pid)?.uid == me
+                            owners[row.pid] = mine
+                            return mine
+                        }
+                    }
+                    for index in system.indices { system[index].over = nettopRead == 0 ? nil : now - nettopRead }
+                    nettopRead = now
                 } catch {
                     if !Task.isCancelled { Log.network.error("nettop: \(error.localizedDescription, privacy: .public)") }
                 }
-                last = now
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            guard own != nil || !system.isEmpty else { continue }
+            // The first snapshot seeds byte counters; rates start with the second.
+            commit((own ?? []) + system, first: read == 0, elapsed: max(1, now - read), now: .now)
+            read = now
+            save(force: false)
+            notify()
         }
     }
 
@@ -150,6 +202,7 @@ public final class NetworkEngine: Sendable {
 
     /// Folds one `nettop` snapshot into the state.
     func commit(_ rows: [NettopRow], first: Bool, elapsed: Millis, now: Millis) {
+        let rows = Nettop.folded(rows)
         let lookups = Dictionary(rows.lazy.filter { !$0.socket.listening && !$0.socket.loopback }
             .map { ($0.socket.remoteIP, ()) }, uniquingKeysWith: { a, _ in a })
         // Geo lookups and process paths happen before taking the lock.
@@ -160,9 +213,11 @@ public final class NetworkEngine: Sendable {
         for row in rows where !known.contains("\(row.pid) \(row.name)") && newProcs[row.pid] == nil {
             newProcs[row.pid] = (row.name, ProcTable.path(row.pid))
         }
-        state.withLock { state in
+        let unsigned = state.withLock { state -> Bool in
             commit(&state, rows: rows, first: first, elapsed: elapsed, now: now, places: places, newProcs: newProcs)
+            return !state.signatureQueue.isEmpty
         }
+        if unsigned { control.withLock { $0.signerNap?.cancel() } }
     }
 
     func commit(_ state: inout NetState, rows: [NettopRow], first: Bool, elapsed: Millis, now: Millis,
@@ -177,7 +232,7 @@ public final class NetworkEngine: Sendable {
         }
         for row in rows {
             let key = "\(row.pid) \(row.socket.key)"
-            seen.insert(key)
+            if !row.closed { seen.insert(key) }
             portOwner[PortKey(proto: row.socket.proto, port: row.socket.localPort)] = row.pid
             ensureProcess(&state, pid: row.pid, name: row.name, path: newProcs[row.pid]?.1, now: now)
             // nettop reports totals since each socket opened; what moved since
@@ -185,8 +240,9 @@ public final class NetworkEngine: Sendable {
             let previous = state.conns[key]
             let movedIn = max(0, row.bytesIn - (previous?.bytesIn ?? 0))
             let movedOut = max(0, row.bytesOut - (previous?.bytesOut ?? 0))
-            let rateIn = first ? 0 : Self.perSecond(movedIn, elapsed)
-            let rateOut = first ? 0 : Self.perSecond(movedOut, elapsed)
+            let span = row.over ?? elapsed
+            let rateIn = first ? 0 : span == 0 ? previous?.rateIn ?? 0 : Self.perSecond(movedIn, span)
+            let rateOut = first ? 0 : span == 0 ? previous?.rateOut ?? 0 : Self.perSecond(movedOut, span)
             let outward = !row.socket.listening && !row.socket.loopback
             if outward {
                 sample.bytesIn += rateIn
@@ -229,14 +285,13 @@ public final class NetworkEngine: Sendable {
                 if !first, !row.socket.listening {
                     sample.newConns += 1
                     let open = OpenKey(pid: row.pid, remote: row.socket.remoteIP)
-                    state.opens[open, default: []].append(now)
-                    if state.opens[open]!.count > 12 { state.opens[open]!.removeFirst() }
+                    state.opens[open, default: Opens()].add(row.opened ?? now, slack: row.opened == nil ? max(span, 1) : 0)
                 }
                 state.nextID += 1
                 state.conns[key] = ConnRecord(
                     id: state.nextID, pid: row.pid, socket: row.socket, iface: row.iface, state: row.state,
                     rttMin: row.rttMin, rttAvg: row.rttAvg, bytesIn: row.bytesIn, bytesOut: row.bytesOut,
-                    rateIn: rateIn, rateOut: rateOut, firstSeen: now, lastSeen: now, closedAt: nil,
+                    rateIn: rateIn, rateOut: rateOut, firstSeen: min(row.opened ?? now, now), lastSeen: now, closedAt: nil,
                     preexisting: first, place: row.socket.listening ? nil : places[row.socket.remoteIP])
             }
         }
@@ -251,7 +306,7 @@ public final class NetworkEngine: Sendable {
             for (_, key) in closed.prefix(state.conns.count - Self.maxConns) { state.conns.removeValue(forKey: key) }
         }
         state.procs = state.procs.filter { now - $0.value.lastSeen < Self.keepClosedMs }
-        state.opens = state.opens.filter { ($0.value.last ?? 0) > now - 30 * 60_000 }
+        state.opens = state.opens.filter { ($0.value.times.last ?? 0) > now - 30 * 60_000 }
         state.window = state.window.compactMapValues { list in
             let kept = list.filter { $0.t > now - Self.windowMs }
             return kept.isEmpty ? nil : kept
@@ -325,7 +380,8 @@ public final class NetworkEngine: Sendable {
                 return nil
             }
             guard let path = next else {
-                try? await Task.sleep(for: .milliseconds(500))
+                // Woken when a snapshot brings a program not seen before.
+                await sleep(60_000, \.signerNap)
                 continue
             }
             let signature: Signature

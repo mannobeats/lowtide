@@ -103,8 +103,21 @@ pull request.
 - `WindowRouter.showMain()`, `WindowRouter.showSettings()`.
 - `.confirmation($request)` with `ConfirmRequest(title:message:confirm:action:)` before anything
   destructive or consequential.
-- Environment: `@Environment(\.palette)`, `\.spaceHue`, `\.privacy`. Use `Sensitive(text:)` or
-  `.privacyBlur(privacy)` for IPs, hostnames, user names, paths with user names.
+- Environment: `@Environment(\.palette)`, `\.spaceHue`. Privacy Mode: `text.masked`,
+  `.privacyBlur()`, `Sensitive(text:)` (DESIGN.md, Privacy mode).
+
+## Menu bar manager on macOS 27
+
+- macOS drops a status item wider than half the screen, but overflows a chain of narrower ones from
+  the left. So hiding is a chain of blank items left of the ‹, longer than the widest screen; showing
+  is the chain gone. Nothing is measured or corrected while people work.
+- The ‹ is its own item. macOS lights up a whole pressed item, blank or not, so a clear panel
+  (`MenuBarCover`) takes the presses on the blank while the pointer is in the menu bar.
+- An item keeps its place only after one ⌘-drag, and loses it with `isVisible = false`.
+- `live-activity-pill-*` and `av-module-pill-*` are the system's own passing items: never list them
+  or anchor on them.
+- macOS 26 has no overflow of its own: there, single markers wider than any menu bar push icons out
+  (`MenuBarMarkers`).
 
 ## Design system (read DESIGN.md)
 
@@ -139,7 +152,8 @@ Tokens: `Font.ui(.sm, .medium)`, `Font.title(.xl)`, `Font.mono(.xs)`; `Radius.*`
 `Motion.spring/base/fast`; colours only from `palette` (`palette.ink.color`, `palette.surface`,
 `tone.color(palette)`). **No raw colours, sizes, radii or shadows in pages.** SF Symbols only
 (check the name exists). Tables: SwiftUI `Table` (it's NSTableView underneath; fast for thousands
-of rows) with sortable columns.
+of rows) with sortable columns. A `Table` column never reads a shared model itself (`AppModel`,
+`.masked` included): put the cell in a view of its own, or leaving the page crashes the app.
 
 Native behaviour: every row people can act on has a context menu; Delete/Return/Space work in
 lists (`.onDeleteCommand`, `.onKeyPress`); Space previews files (Quick Look); destructive actions
@@ -171,6 +185,9 @@ scripts/test.sh                           # unit tests (one at a time on purpose
 scripts/run-page.sh <name> network/live   # build a private copy, open a page, capture a PNG
 ```
 
+`scripts/tour.sh <name> <folder> [page …]` walks one running copy through pages and captures each
+without bringing it to the front (`SIZE`, `THEME`, `PRIVACY`, `WAIT`, `KEEP`, `NOBUILD`; it drives
+`App/Stage.swift`); `~/Library/Developer/Lowtide/sheet out.png 2 1000 *.png` lays captures side by side.
 `LOWTIDE_SCRATCH` and `LOWTIDE_TEST_SCRATCH` pick other build folders, for working in several
 checkouts at once. `run-page.sh` prints the PNG path: **look at every page you change** with real
 data, and fix what looks wrong: clipped text, empty bands, misaligned edges, unreadable contrast.

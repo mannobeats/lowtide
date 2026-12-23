@@ -51,15 +51,15 @@ public struct AppUpdate: Codable, Sendable, Identifiable, Hashable {
     /// How the update gets installed, in a sentence.
     public func howItUpdates(homebrew: Bool) -> String {
         switch method {
-        case .appStore: "Opens in the App Store, which installs it."
-        case .homebrew: "Homebrew installed this app and upgrades it."
+        case .appStore: "The App Store installs it."
+        case .homebrew: "Homebrew upgrades it."
         case .cask:
             homebrew
-                ? "Homebrew installs the new version over this copy and keeps it updated from then on."
-                : "Get it from the developer’s website, or install Homebrew to update it from here."
-        case .vendor: "The developer lists this version on its website. Download it there, or open the app: it can update itself."
+                ? "Homebrew installs it and keeps it updated from then on."
+                : "Download it from the developer."
+        case .vendor: "The app updates itself, or download it from the developer."
         case .sparkle, .electron:
-            "Downloaded from the developer’s own update feed. It installs only if macOS confirms it’s signed by the same developer; the old version goes to the Trash."
+            "Downloaded from the developer and checked against its signature. The old version goes to the Trash."
         }
     }
 
@@ -104,6 +104,25 @@ public enum AppUpdates {
         save(scan)
     }
 
+    /// The saved results against the disk now: apps that were updated or
+    /// removed since (by themselves, in Finder) aren't waiting any more.
+    public static func reconcile(_ scan: UpdateScan) -> UpdateScan {
+        reconcile(scan) { path in AppBundles.read(URL(fileURLWithPath: path))?.version?.split(separator: " ").first.map(String.init) }
+    }
+
+    static func reconcile(_ scan: UpdateScan, version: (String) -> String?) -> UpdateScan {
+        var scan = scan
+        scan.updates = scan.updates.compactMap { update in
+            guard let now = version(update.id) else { return nil }
+            if now == update.installed { return update }
+            guard AppVersion.isNewer(update.available, than: now) else { return nil }
+            var update = update
+            update.installed = now
+            return update
+        }
+        return scan
+    }
+
     /// Apps with a newer version. Reuses the last check while it's fresh,
     /// unless `force`.
     public static func check(force: Bool) async -> UpdateScan {
@@ -116,7 +135,7 @@ public enum AppUpdates {
         private var running: Task<UpdateScan, Never>?
 
         func check(force: Bool) async -> UpdateScan {
-            if !force, let scan = load(), Date.now.timeIntervalSince(scan.checkedAt) < fresh { return scan }
+            if !force, let scan = load(), Date.now.timeIntervalSince(scan.checkedAt) < fresh { return reconcile(scan) }
             if let running { return await running.value }
             let task = Task { await AppUpdates.scan() }
             running = task

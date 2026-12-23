@@ -8,23 +8,34 @@ final class CleanupSettings {
     static let shared = CleanupSettings()
     private nonisolated struct Stored: Codable, Sendable {
         var roots: [String]?
+        /// The person added or removed one: an empty list is their choice.
+        var rootsChosen: Bool?
         var folders: [String]?
     }
 
     /// `nil` until the first visit suggests some.
-    var roots: [String]? { didSet { save() } }
+    private(set) var roots: [String]?
+    private var rootsChosen = false
     /// `nil` until seeded with Downloads, Desktop, Documents…
     var folders: [String]? { didSet { save() } }
 
     private init() {
         let stored = JSONStore.load("cleanup.json", default: Stored())
-        roots = stored.roots
+        rootsChosen = stored.rootsChosen ?? false
+        // Nothing was found last time: look again.
+        roots = stored.roots?.isEmpty == true && !rootsChosen ? nil : stored.roots
         // First use: seed with Downloads, Desktop, Documents… (here, not in a
         // view's body, which mustn't change state).
         folders = stored.folders ?? Self.standardFolders
     }
 
-    private func save() { JSONStore.save(Stored(roots: roots, folders: folders), to: "cleanup.json") }
+    private func save() { JSONStore.save(Stored(roots: roots, rootsChosen: rootsChosen, folders: folders), to: "cleanup.json") }
+
+    func setRoots(_ next: [String], chosen: Bool) {
+        roots = next
+        rootsChosen = rootsChosen || chosen
+        save()
+    }
 
     /// The usual folders in HOME people keep their own files in.
     static var standardFolders: [String] {
@@ -84,25 +95,33 @@ final class CleanupStore {
     private(set) var scanningProjects = false
     private(set) var scannedCaches = false
     private(set) var scannedProjects = false
+    /// Places whose size isn't known yet.
+    private(set) var unsized: Set<String> = []
+    /// Biggest first; unmeasured last.
+    private(set) var all: [Reclaimable] = []
     private(set) var disk: (available: Int64, total: Int64)?
-    private var scanJob: Jobs.Job?
+    /// The scan that may write: a newer one (a folder added meanwhile)
+    /// takes over and the older one's results are dropped.
+    private var cacheRun = 0
+    private var projectRun = 0
+    private var cacheJob: Jobs.Job?
     private var projectJob: Jobs.Job?
 
     var scanning: Bool { scanningCaches || scanningProjects }
+    /// Numbers are still climbing.
+    var counting: Bool { scanning && (!unsized.isEmpty || !scannedCaches || !scannedProjects) }
     var cleaning: Bool { states.values.contains(.cleaning) }
 
     var freed: Int64 {
         states.values.reduce(0) { sum, state in if case .cleaned(let bytes) = state { sum + bytes } else { sum } }
     }
 
-    /// Biggest first; unmeasured last.
-    var all: [Reclaimable] {
-        items.values.sorted { ($0.bytes ?? -1, $1.name) > ($1.bytes ?? -1, $0.name) }
-    }
-
     /// Places not cleaned yet.
     var waiting: [Reclaimable] {
-        all.filter { if case .cleaned = states[$0.id] { false } else { true } }
+        all.filter { item in
+            if case .cleaned = states[item.id] { return false }
+            return item.bytes != 0 || unsized.contains(item.id)
+        }
     }
 
     /// The hero's number: what can safely go.
@@ -110,92 +129,147 @@ final class CleanupStore {
 
     func state(_ id: String) -> ItemState { states[id] ?? .idle }
 
-    /// The first visit, and what "Scan again" does.
+    /// How old a size may be before a visit measures it again.
+    private static let fresh: TimeInterval = 12 * 3600
+
+    /// A visit: what's remembered at once, the disk only for what's old.
     func start() {
         if !scannedCaches, !scanningCaches { scan() }
         if CleanupSettings.shared.roots == nil {
+            guard !scanningProjects else { return }
+            scanningProjects = true
             Task { await suggestRoots() }
         } else if !scannedProjects, !scanningProjects {
             scanProjects()
         }
     }
 
+    /// Measures everything again.
     func rescan() {
-        scan()
-        scanProjects()
+        scan(fresh: 0)
+        scanProjects(fresh: 0)
     }
 
     func refreshDisk() async {
         let home = Paths.home.path
-        disk = await Task.detached { DiskSize.volume(at: home) }.value
+        let now = await Task.detached { DiskSize.volume(at: home) }.value
+        if now?.available != disk?.available || now?.total != disk?.total { disk = now }
     }
 
-    /// First visit: project folders from the usual names and from where the
-    /// terminal has been used.
+    /// First visit: project folders from the usual names, from where the
+    /// terminal has been used and from the Mac's other disks.
     private func suggestRoots() async {
         let rows = (try? await Vault.shared?.query("SELECT DISTINCT cwd FROM command_history WHERE cwd != '' LIMIT 2000")) ?? []
         let dirs = rows.compactMap { $0.string("cwd") }
-        let roots = await Task.detached { CleanupTargets.defaultRoots(recentDirs: dirs) }.value
-        CleanupSettings.shared.roots = roots
+        let roots = await Task.detached(priority: .utility) {
+            let found = CleanupTargets.defaultRoots(recentDirs: dirs)
+            guard Permission.fullDiskAccess.state == .granted else { return found }
+            let external = CleanupTargets.externalRoots().filter { root in !found.contains { CleanupFS.isInside(root, $0) || CleanupFS.isInside($0, root) } }
+            return found + external.prefix(8)
+        }.value
+        if CleanupSettings.shared.roots == nil { CleanupSettings.shared.setRoots(roots, chosen: false) }
         scanProjects()
     }
 
-    private func found(_ item: Reclaimable) {
-        items[item.id] = item
-        states[item.id] = .idle
-        if item.preselected() { checks.ids.insert(item.id) }
+    /// Several changes, one redraw.
+    private func change(_ edit: (inout [String: Reclaimable]) -> Void) {
+        var next = items
+        edit(&next)
+        items = next
+        all = next.values.sorted { ($0.bytes ?? -1, $1.name) > ($1.bytes ?? -1, $0.name) }
     }
 
-    private func measured(_ id: String, _ bytes: Int64?) {
-        items[id]?.bytes = bytes
-        // Nothing to reclaim: drop it from the plan.
-        if bytes == 0 { checks.ids.remove(id) }
-    }
-
-    private func drop(projects: Bool) {
-        for (id, item) in items where (item.group == .projects) == projects {
-            items[id] = nil
-            states[id] = nil
-            checks.ids.remove(id)
+    private func add(_ found: [Reclaimable]) {
+        change { items in
+            for item in found {
+                var item = item
+                item.bytes = items[item.id]?.bytes
+                items[item.id] = item
+                states[item.id] = .idle
+                if item.bytes == nil { unsized.insert(item.id) }
+                if item.preselected() { checks.ids.insert(item.id) }
+            }
         }
     }
 
-    /// Caches, Xcode and tool data: every place listed at once, then
-    /// measured in parallel, each size shown as it lands (a 30 GB store
-    /// mustn't hold back the small ones).
-    func scan() {
-        guard !scanningCaches else { return }
-        drop(projects: false)
+    private func drop(_ ids: some Sequence<String>) {
+        let gone = Set(ids)
+        guard !gone.isEmpty else { return }
+        change { items in for id in gone { items[id] = nil } }
+        for id in gone { states[id] = nil }
+        unsized.subtract(gone)
+        checks.ids.subtract(gone)
+    }
+
+    /// Sizes for `list` as they land. `live` says whether this scan may
+    /// still write.
+    private func measure(_ list: [Reclaimable], fresh: TimeInterval, live: () -> Bool, progress: (Int, Int) -> Void) async {
+        let wanted = list.flatMap { item in item.counted.map { (item.id, $0) } }
+        var sums: [String: [Int: Int64]] = [:]
+        var left = Dictionary(list.map { ($0.id, $0.counted.count) }, uniquingKeysWith: { a, _ in a })
+        for await batch in Sizes.stream(wanted.map { Sizes.Wanted($0.1) }, fresh: fresh) {
+            guard live() else { return }
+            for report in batch {
+                let id = wanted[report.index].0
+                if let bytes = report.bytes { sums[id, default: [:]][report.index] = bytes }
+                if report.finished { left[id, default: 1] -= 1 }
+            }
+            let touched = Set(batch.map { wanted[$0.index].0 })
+            change { items in
+                for id in touched { if let parts = sums[id] { items[id]?.bytes = parts.values.reduce(0, +) } }
+            }
+            for id in touched {
+                if left[id] == 0 { unsized.remove(id) }
+                // Nothing to reclaim: drop it from the plan.
+                if left[id] == 0, items[id]?.bytes == 0 { checks.ids.remove(id) }
+            }
+            progress(left.values.filter { $0 <= 0 }.count, list.count)
+        }
+    }
+
+    /// Caches, Xcode and tool data: every place listed at once, then sized,
+    /// each shown as it lands (a 30 GB store mustn't hold back the small ones).
+    func scan(fresh: TimeInterval = fresh) {
+        cacheJob?.cancel()
+        cacheRun += 1
+        let run = cacheRun
         scanningCaches = true
-        scanJob = Jobs.shared.start("Measuring caches", page: .cleanup) { [self] job in
+        cacheJob = Jobs.shared.start("Measuring caches", page: .cleanup) { [self] job in
             defer {
-                scanningCaches = false
-                scannedCaches = true
+                if run == cacheRun {
+                    scanningCaches = false
+                    scannedCaches = true
+                }
             }
             let places = await CleanupTargets.cachePlaces()
-            places.forEach(found)
-            var done = 0
-            for await (index, bytes) in SizeStream.measure(places.map(\.path)) {
-                measured(places[index].id, bytes)
-                done += 1
-                job.progress = Double(done) / Double(max(places.count, 1))
-                job.detail = "\(done) of \(places.count)"
+            guard run == cacheRun, !Task.isCancelled else { return }
+            let listed = Set(places.map(\.id))
+            drop(items.values.filter { $0.group != .projects && !listed.contains($0.id) }.map(\.id))
+            add(places)
+            await measure(places, fresh: fresh, live: { run == self.cacheRun }) { done, count in
+                job.progress = Double(done) / Double(max(count, 1))
+                job.detail = "\(done) of \(count)"
             }
         }
     }
 
     /// Build folders in the project folders, each listed as it's found.
-    func scanProjects() {
-        guard let roots = CleanupSettings.shared.roots, !roots.isEmpty, !scanningProjects else {
-            if CleanupSettings.shared.roots?.isEmpty == true { scannedProjects = true }
+    func scanProjects(fresh: TimeInterval = fresh) {
+        projectJob?.cancel()
+        projectRun += 1
+        let run = projectRun
+        guard let roots = CleanupSettings.shared.roots, !roots.isEmpty else {
+            scanningProjects = false
+            scannedProjects = true
             return
         }
-        drop(projects: true)
         scanningProjects = true
         projectJob = Jobs.shared.start("Looking for build folders", page: .cleanup) { [self] job in
             defer {
-                scanningProjects = false
-                scannedProjects = true
+                if run == projectRun {
+                    scanningProjects = false
+                    scannedProjects = true
+                }
             }
             let stream = AsyncStream<Reclaimable> { continuation in
                 let task = Task.detached(priority: .utility) {
@@ -205,44 +279,44 @@ final class CleanupStore {
                 continuation.onTermination = { _ in task.cancel() }
             }
             var list: [Reclaimable] = []
+            var batch: [Reclaimable] = []
+            var shown = ContinuousClock.now
             for await item in stream {
-                found(item)
+                guard run == projectRun else { return }
                 list.append(item)
-                job.detail = "\(list.count) found"
+                batch.append(item)
+                if ContinuousClock.now - shown > .milliseconds(150) {
+                    add(batch)
+                    batch = []
+                    shown = .now
+                    job.detail = "\(list.count) found"
+                }
             }
-            var done = 0
-            for await (index, bytes) in SizeStream.measure(list.map(\.path)) {
-                measured(list[index].id, bytes)
-                done += 1
-                job.progress = Double(done) / Double(max(list.count, 1))
-                job.detail = "Measuring \(done) of \(list.count)"
+            guard run == projectRun, !Task.isCancelled else { return }
+            add(batch)
+            let listed = Set(list.map(\.id))
+            drop(items.values.filter { $0.group == .projects && !listed.contains($0.id) }.map(\.id))
+            await measure(list, fresh: fresh, live: { run == self.projectRun }) { done, count in
+                job.progress = Double(done) / Double(max(count, 1))
+                job.detail = "\(done) of \(count)"
             }
-        }
-    }
-
-    /// Forgets build folders outside these project folders.
-    func keep(roots: [String]) {
-        for (id, item) in items where item.group == .projects && !roots.contains(where: { CleanupFS.isInside(item.path, $0) }) {
-            items[id] = nil
-            checks.ids.remove(id)
         }
     }
 
     func addRoot(_ path: String) {
         let path = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
-        var roots = CleanupSettings.shared.roots ?? []
-        guard path.hasPrefix("/"), !roots.contains(path) else { return }
-        roots.append(path)
-        CleanupSettings.shared.roots = roots
-        projectJob?.cancel()
-        scanningProjects = false
+        let roots = CleanupSettings.shared.roots ?? []
+        guard path.hasPrefix("/"), CleanupFS.isFolder(path), !roots.contains(path) else { return }
+        CleanupSettings.shared.setRoots(roots + [path], chosen: true)
         scanProjects()
     }
 
     func removeRoot(_ path: String) {
         let roots = (CleanupSettings.shared.roots ?? []).filter { $0 != path }
-        CleanupSettings.shared.roots = roots
-        keep(roots: roots)
+        CleanupSettings.shared.setRoots(roots, chosen: true)
+        drop(items.values.filter { item in item.group == .projects && !roots.contains { CleanupFS.isInside(item.path, $0) } }.map(\.id))
+        // A scan under way was still looking in it.
+        if scanningProjects { scanProjects() }
     }
 
     /// Cleans these places one at a time: several are the same tool, and
@@ -256,8 +330,9 @@ final class CleanupStore {
             var failures = 0
             var undo: [Trash.Moved] = []
             for (index, item) in targets.enumerated() {
-                try Task.checkCancellation()
-                job.detail = item.project.map { "\($0) · \(item.name)" } ?? item.name
+                if Task.isCancelled { break }
+                let label = item.project.map { "\($0) · \(item.name)" } ?? item.name
+                job.detail = Clean.shown(label, item.name)
                 job.progress = Double(index) / Double(targets.count)
                 let started = Date()
                 do {
@@ -266,23 +341,24 @@ final class CleanupStore {
                     undo += result.undo
                     states[item.id] = .cleaned(result.freed)
                     checks.ids.remove(item.id)
-                    CleanupActivity.write(job.detail, ok: true,
+                    CleanupActivity.write(label, ok: true,
                                           detail: "Freed \(LowtideFormat.bytes(result.freed))\(result.toTrash ? " · recoverable from the Trash" : "")",
                                           started: started)
                 } catch {
                     failures += 1
                     states[item.id] = .failed(error.localizedDescription)
-                    CleanupActivity.write(job.detail, ok: false, detail: error.localizedDescription, started: started)
+                    CleanupActivity.write(label, ok: false, detail: error.localizedDescription, started: started)
                 }
             }
             for item in targets where states[item.id] == .cleaning { states[item.id] = .idle }
+            Sizes.forget(targets.flatMap(\.counted))
             await refreshDisk()
             let title = failures > 0 ? "Freed \(LowtideFormat.bytes(freed)) · \(failures) failed" : "Freed \(LowtideFormat.bytes(freed))"
             if undo.isEmpty {
                 Toasts.shared.show(title, tone: failures > 0 ? .warn : .ok)
             } else {
-                // Only what went to the Trash comes back; tools' cleans don't.
-                Toasts.shared.show(title, detail: "\(LowtideFormat.count(undo.count, "item")) went to the Trash", tone: failures > 0 ? .warn : .ok,
+                // What went to the Trash comes back; tools' cleans don't.
+                Toasts.shared.show(title, tone: failures > 0 ? .warn : .ok,
                                    action: "Undo") { [self] in Toasts.shared.putBack(undo) { self.rescan() } }
             }
         }
@@ -314,12 +390,16 @@ final class DownloadsStore {
         Task {
             defer { loading = false }
             do {
-                let list = try await Downloads.list()
+                var list = try await Downloads.list()
+                let folders = Downloads.unmeasured(list)
+                // Folders keep the size they had until it's measured again.
+                let known = Dictionary(items.map { ($0.path, $0.bytes) }, uniquingKeysWith: { a, _ in a })
+                for index in list.indices where list[index].bytes == nil { list[index].bytes = known[list[index].path] ?? nil }
                 items = list
                 loaded = true
                 loadedAt = Date()
                 checks.ids.formIntersection(Set(list.map(\.path)))
-                await measureFolders()
+                await measureFolders(folders)
             } catch {
                 self.error = error.localizedDescription
                 loaded = true
@@ -327,13 +407,16 @@ final class DownloadsStore {
         }
     }
 
-    private func measureFolders() async {
-        let paths = Downloads.unmeasured(items)
+    private func measureFolders(_ paths: [String]) async {
         guard !paths.isEmpty else { return }
         measuring = true
         defer { measuring = false }
-        for await (index, bytes) in SizeStream.measure(paths) {
-            if let at = items.firstIndex(where: { $0.path == paths[index] }) { items[at].bytes = bytes }
+        for await batch in DiskSize.stream(paths) {
+            var next = items
+            for report in batch {
+                if let at = next.firstIndex(where: { $0.path == paths[report.index] }) { next[at].bytes = report.bytes }
+            }
+            items = next
         }
     }
 
@@ -352,6 +435,7 @@ final class DockerStore {
 
     private(set) var inventory: DockerInventory?
     private(set) var loading = false
+    private(set) var starting = false
     private(set) var pruning: Bool?
     var checks = Checks<String>()
     private var loadedAt: Date?
@@ -371,25 +455,36 @@ final class DockerStore {
     }
 
     func startDocker() {
+        guard !starting else { return }
+        starting = true
         Task {
+            defer { starting = false }
             do {
                 try await Docker.start()
-                Toasts.shared.show("Starting Docker…")
-                try? await Task.sleep(for: .seconds(12))
-                refresh()
+                // The engine takes between a few seconds and a minute.
+                for _ in 0..<30 {
+                    try? await Task.sleep(for: .seconds(3))
+                    let now = await Docker.inventory()
+                    guard now.state == .running else { continue }
+                    inventory = now
+                    loadedAt = Date()
+                    return
+                }
+                Toasts.shared.show("Docker is still starting", tone: .warn)
             } catch {
-                Toasts.shared.failure("Docker didn't start", error)
+                Toasts.shared.failure("Docker didn’t start", error)
             }
         }
     }
 
-    func remove(_ kind: Docker.Kind, _ ids: [String], bytes: Int64) {
+    /// `sizes`: what each one holds, so the toast counts only what went.
+    func remove(_ kind: Docker.Kind, _ ids: [String], sizes: [String: Int64]) {
         let noun = kind.rawValue
         Jobs.shared.start("Deleting \(LowtideFormat.count(ids.count, "Docker \(noun)"))", page: .cleanup) { [self] _ in
             let result = await Docker.remove(kind, ids)
             checks.clear()
             if !result.removed.isEmpty {
-                Toasts.shared.show("Deleted \(LowtideFormat.count(result.removed.count, noun))", detail: LowtideFormat.bytes(bytes))
+                Toasts.shared.show("Deleted \(LowtideFormat.count(result.removed.count, noun))", detail: LowtideFormat.bytes(result.removed.compactMap { sizes[$0] }.reduce(0, +)))
             }
             if let first = result.failed.first {
                 Toasts.shared.show("\(LowtideFormat.count(result.failed.count, noun)) stayed", detail: "\(first.0.prefix(19)): \(first.1)", tone: .bad)

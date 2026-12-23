@@ -20,14 +20,15 @@ extension Font {
     }
 }
 
-/// Corners: chips 6, controls and rows 8, lists and panes 12, sheets and hero tiles 16,
-/// the content card 14.
+/// Corners, nested so shapes stay concentric: chips 6, rows and fields 9,
+/// cards 16, the content card 18, floating bars and sheets 22. Buttons,
+/// segments and search fields are capsules.
 enum Radius {
     static let sm: CGFloat = 6
-    static let md: CGFloat = 8
-    static let lg: CGFloat = 12
-    static let sheet: CGFloat = 14
-    static let xl: CGFloat = 16
+    static let md: CGFloat = 9
+    static let lg: CGFloat = 16
+    static let sheet: CGFloat = 18
+    static let xl: CGFloat = 22
 }
 
 /// A 4-point grid.

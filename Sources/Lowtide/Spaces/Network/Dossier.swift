@@ -103,8 +103,8 @@ private struct Header: View {
         HStack(spacing: Space.md) {
             if let icon { AppGlyph(path: icon, size: 40) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.ui(.lg, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1).textSelection(.enabled)
-                Text(subtitle).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(2)
+                Text(title).font(.ui(.lg, .semibold)).foregroundStyle(palette.ink.color).lineLimit(1).help(title)
+                Text(subtitle.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(2)
             }
             Spacer(minLength: Space.sm)
             if let badge { Badge(badge.0, tone: badge.1) }
@@ -130,17 +130,15 @@ private struct AppFile: View {
             if let dossier {
                 content(dossier)
             } else {
-                Text(loaded ? "\(name) went quiet." : "Reading \(name)…")
+                Text(loaded ? "\(ProgramNames.title(name)) went quiet" : "Reading…")
                     .font(.ui(.sm)).foregroundStyle(palette.ink3.color).padding(Space.lg)
             }
         }
         .task(id: name) {
             let engine = NetworkEngine.shared
-            while !Task.isCancelled {
-                let found = await Task.detached { engine.dossier(app: name) }.value
-                dossier = found
+            await LivePoll.run(every: .seconds(3)) {
+                dossier = await Task.detached { engine.dossier(app: name) }.value
                 loaded = true
-                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
@@ -149,32 +147,33 @@ private struct AppFile: View {
     private func content(_ d: NetDossier) -> some View {
         let app = d.app
         let model = NetworkModel.shared
-        Header(title: app.name, subtitle: app.signature.label, badge: NetFormat.level(app.score), icon: app.app ?? app.path)
+        Header(title: ProgramNames.title(app.name), subtitle: [ProgramNames.raw(app.name), app.signature.label].compactMap { $0 }.joined(separator: " · "), badge: NetFormat.level(app.score), icon: app.app ?? app.path)
         Figures(items: [("Now", NetFormat.rate(app.rate)), ("Servers", "\(app.hosts)"),
-                        ("First online", d.firstSeen.map { LowtideFormat.ago($0.date) } ?? "Unknown")])
-        Section(title: "Why this score", meta: "\(app.score) of 100") {
-            if app.reasons.isEmpty {
-                Text("Nothing unusual about it.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-            }
+                        ("First online", d.firstSeen.map { $0.date.formatted(.dateTime.day().month(.abbreviated)) } ?? "Unknown")])
+        if !app.reasons.isEmpty {
+          Section(title: "Why this score", meta: "\(app.score) of 100") {
             ForEach(app.reasons, id: \.label) { reason in
                 HStack(alignment: .firstTextBaseline) {
-                    Text(reason.label).font(.ui(.xs)).foregroundStyle(palette.ink2.color).fixedSize(horizontal: false, vertical: true)
+                    Text(reason.label.masked).font(.ui(.xs)).foregroundStyle(palette.ink2.color).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Text("+\(reason.points)").font(.mono(.xs)).foregroundStyle(palette.ink3.color)
                 }
             }
+          }
         }
         Section(title: "Traffic", meta: d.usualOut.map { "Usually sends \(LowtideFormat.bytes(Int64($0)))/min" } ?? "Last hour") {
             History(points: d.history)
-            Text("Received \(LowtideFormat.bytes(app.bytesIn)), sent \(LowtideFormat.bytes(app.bytesOut)) since watching")
+            Text("↓ \(LowtideFormat.bytes(app.bytesIn))  ↑ \(LowtideFormat.bytes(app.bytesOut)) in all")
                 .font(.ui(.xs)).foregroundStyle(palette.ink3.color).monospacedDigit()
         }
-        Section(title: "Rhythm") { Rhythm(intervals: d.intervals) }
+        if d.intervals.count >= 3 {
+            Section(title: "Rhythm", meta: d.beat.map { "Every ~\($0.seconds) s" } ?? "Irregular") { Rhythm(intervals: d.intervals, beat: d.beat) }
+        }
         Section(title: "Servers", meta: "\(d.hosts.count) now · \(NetFormat.countries(d.countriesKnown)) ever") {
             ForEach(d.hosts.prefix(14)) { host in
                 VStack(alignment: .leading, spacing: 1) {
                     HStack {
-                        Sensitive(text: host.host, font: .mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                        Text(host.host).font(.mono(.xs)).textSelection(.enabled).foregroundStyle(palette.ink.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                         Spacer()
                         Text(host.rateIn + host.rateOut > 0 ? NetFormat.rate(host.rateIn + host.rateOut) : LowtideFormat.bytes(host.bytesIn + host.bytesOut))
                             .font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
@@ -188,10 +187,10 @@ private struct AppFile: View {
                     }
                 }
                 .contextMenu {
-                    Button("Copy host") { copy(host.host) }
-                    Button("Copy address") { copy(host.ip) }
-                    Button("Show its packets") { showPackets("host:\(host.ip)") }
-                    if let country = host.country { Button("Show \(WorldData.shared.name(country)) on the map") { onLock(.country(country)) } }
+                    Button("Copy Host") { copy(host.host) }
+                    Button("Copy Address") { copy(host.ip) }
+                    Button("Show Its Packets") { showPackets("host:\(host.ip)") }
+                    if let country = host.country { Button("Show \(WorldData.shared.name(country)) on the Map") { onLock(.country(country)) } }
                 }
             }
         }
@@ -208,7 +207,7 @@ private struct AppFile: View {
                 }
             }
             if let path = app.app ?? app.path {
-                Sensitive(text: Paths.tilde(path), font: .mono(.xxs)).foregroundStyle(palette.ink4.color)
+                Text(Paths.tilde(path)).font(.mono(.xxs)).textSelection(.enabled).foregroundStyle(palette.ink3.color).lineLimit(2).truncationMode(.middle).privacyBlur()
             }
         }
         if !d.events.isEmpty {
@@ -217,7 +216,7 @@ private struct AppFile: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(NetFormat.clock(event.t)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
                         Circle().fill((event.severity == .alert ? palette.bad : palette.warn).color).frame(width: 6, height: 6)
-                        Text(event.text).font(.ui(.xs)).foregroundStyle(palette.ink2.color).fixedSize(horizontal: false, vertical: true)
+                        Text(event.text.masked).font(.ui(.xs)).foregroundStyle(palette.ink2.color).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -257,7 +256,7 @@ private struct History: View {
     let points: [TimelinePoint]
     var body: some View {
         if points.count < 2 {
-            Text("Collecting history…").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            Text("Collecting…").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
         } else {
             Canvas { context, size in
                 let t0 = points[0].t
@@ -284,42 +283,35 @@ private struct History: View {
 }
 
 /// The gaps between connections it opened to the same server. A beacon
-/// shows as one tall bar: it calls home on a timer.
+/// shows as one tall bar: it calls home on a timer. Whether it does is the
+/// engine's judgment, the same one the score uses.
 private struct Rhythm: View {
     @Environment(\.palette) private var palette
     let intervals: [Double]
+    let beat: (host: String, seconds: Int)?
     static let bins: [Double] = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800]
 
+    private static func bin(_ gap: Double) -> Int { bins.firstIndex { gap < $0 * 1.5 } ?? bins.count - 1 }
+
     var body: some View {
-        if intervals.count < 3 {
-            Text("Too few repeat connections to see a rhythm.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-        } else {
-            let counts = Self.bins.indices.map { i in
-                intervals.filter { gap in (Self.bins.firstIndex { gap < $0 * 1.5 } ?? Self.bins.count - 1) == i }.count
+        let counts = Self.bins.indices.map { i in intervals.count { Self.bin($0) == i } }
+        let peak = max(1, counts.max() ?? 1)
+        let timed = beat.map { Self.bin(Double($0.seconds)) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(Array(counts.enumerated()), id: \.offset) { i, count in
+                    RoundedRectangle(cornerRadius: Radius.sm / 3, style: .continuous)
+                        .fill((i == timed ? palette.bad : count > 0 ? palette.brand.opacity(0.6) : palette.fill).color)
+                        .frame(height: max(count > 0 ? 4 : 2, 40 * Double(count) / Double(peak)))
+                        .help("\(count) near \(Int(Self.bins[i])) s")
+                }
             }
-            let peak = max(1, counts.max() ?? 1)
-            let mean = intervals.reduce(0, +) / Double(intervals.count)
-            let spread = sqrt(intervals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(intervals.count)) / max(mean, 0.001)
-            let regular = spread < 0.15 && mean >= 4
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .bottom, spacing: 4) {
-                    ForEach(Array(counts.enumerated()), id: \.offset) { i, count in
-                        Rectangle()
-                            .fill((count == peak && regular ? palette.bad : palette.ink4.opacity(0.6)).color)
-                            .frame(height: max(count > 0 ? 4 : 1, 48 * Double(count) / Double(peak)))
-                            .help("\(count) gaps near \(Int(Self.bins[i])) s")
-                    }
+            .frame(height: 40, alignment: .bottom)
+            HStack {
+                ForEach(["1s", "10s", "1m", "10m", "30m"], id: \.self) { mark in
+                    Text(mark).font(.ui(.xxs)).foregroundStyle(palette.ink4.color)
+                    if mark != "30m" { Spacer() }
                 }
-                .frame(height: 48, alignment: .bottom)
-                HStack {
-                    ForEach(["1s", "10s", "1m", "10m", "30m"], id: \.self) { mark in
-                        Text(mark).font(.ui(.xxs)).foregroundStyle(palette.ink4.color)
-                        if mark != "30m" { Spacer() }
-                    }
-                }
-                Text(regular ? "Regular: every ~\(Int(mean.rounded())) s. Timed check-ins look like a beacon."
-                     : "Irregular, like normal use (\(intervals.count) gaps).")
-                    .font(.ui(.xs)).foregroundStyle((regular ? palette.bad : palette.ink3).color)
             }
         }
     }
@@ -335,10 +327,10 @@ private struct Servers: View {
 
     var body: some View {
         let byApp = Dictionary(grouping: edges, by: \.app).sorted { $0.key < $1.key }
-        Section(title: "Apps talking to it") {
+        Section(title: "Apps") {
             ForEach(byApp, id: \.key) { app, list in
                 HUDRow { onLock(.app(app)) } content: {
-                    Text(app).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(ProgramNames.title(app)).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
                     Spacer()
                     Text(NetFormat.rate(list.reduce(0) { $0 + $1.rateIn + $1.rateOut })).font(.mono(.xs)).foregroundStyle(palette.ink3.color)
                 }
@@ -350,7 +342,7 @@ private struct Servers: View {
             ForEach(edges) { edge in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Sensitive(text: edge.host, font: .mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                        Text(edge.host).font(.mono(.xs)).textSelection(.enabled).foregroundStyle(palette.ink.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                         Text([edge.org, edge.country.map { WorldData.shared.name($0) }].compactMap { $0 }.joined(separator: " · "))
                             .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                     }
@@ -358,8 +350,8 @@ private struct Servers: View {
                     Text(NetFormat.ms(edge.rttMs)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
                 }
                 .contextMenu {
-                    Button("Copy host") { copy(edge.host) }
-                    Button("Show its packets") { showPackets("host:\(edge.ip.isEmpty ? edge.host : edge.ip)") }
+                    Button("Copy Host") { copy(edge.host) }
+                    Button("Show Its Packets") { showPackets("host:\(edge.ip.isEmpty ? edge.host : edge.ip)") }
                 }
             }
         }
@@ -385,15 +377,9 @@ private struct PlaceFile: View {
         let mine = edges.filter { $0.country == code && !isNearby($0, margin: margin) }
         let list = owners(mine)
         VStack(alignment: .leading, spacing: 0) {
-            Header(title: WorldData.shared.name(code), subtitle: list.isEmpty ? "No servers right now" : list.joined(separator: ", "))
+            Header(title: WorldData.shared.name(code), subtitle: list.isEmpty ? "Nothing right now" : list.joined(separator: ", "))
             Figures(items: [("Now", NetFormat.rate(mine.reduce(0) { $0 + $1.rateIn + $1.rateOut })),
                             ("Apps", "\(Set(mine.map(\.app)).count)"), ("Servers", "\(mine.count)")])
-            if let best = mine.compactMap(\.rttMs).min(), let label = WorldData.shared.countries[code]?.label,
-               model.home.point.distance(to: label) > best * Plausibility.kmPerMs + margin {
-                Text("Drawn at the nearest part of \(WorldData.shared.name(code)) in reach: its servers answer in \(NetFormat.ms(best)), so they're within about \(Int(best * Plausibility.kmPerMs).formatted()) km of you.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Space.lg).padding(.vertical, Space.md).hairline(.top)
-            }
             Servers(edges: mine, onLock: onLock)
         }
     }
@@ -419,25 +405,17 @@ private struct NearbyFile: View {
             if case .nearby = Plausibility.check(home: model.home.point, country: edge.country, rttMs: edge.rttMs, margin: margin) { return true }
             return false
         }
-        let registered = Array(Set(mine.compactMap(\.country))).sorted().map { WorldData.shared.name($0) }
         let slowest = mine.compactMap(\.rttMs).max() ?? 0
-        if mine.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                Header(title: "Nearby edge", subtitle: "No servers right now")
-                Text("Servers that answer too fast to be where their addresses are registered appear here, beside this Mac. Anycast networks like Cloudflare and Google do that: they answer from the data centre closest to you.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Space.lg).padding(.vertical, Space.md).hairline(.top)
-            }
-        } else {
         VStack(alignment: .leading, spacing: 0) {
-            Header(title: "Nearby edge", subtitle: owners(mine).joined(separator: ", "))
-            Figures(items: [("Now", NetFormat.rate(mine.reduce(0) { $0 + $1.rateIn + $1.rateOut })),
-                            ("Apps", "\(Set(mine.map(\.app)).count)"), ("Within", "\(Int(slowest * Plausibility.kmPerMs).formatted()) km")])
-            Text("These servers answer in \(NetFormat.ms(slowest)) or less, so they're within about \(Int(slowest * Plausibility.kmPerMs).formatted()) km of you, though their addresses are registered in \(registered.formatted(.list(type: .and))). Networks like Cloudflare and Google answer from the data centre closest to you, so they're drawn here, beside this Mac.")
-                .font(.ui(.xs)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Space.lg).padding(.vertical, Space.md).hairline(.top)
-            Servers(edges: mine, onLock: onLock)
-        }
+            Header(title: "Nearby edge", subtitle: mine.isEmpty ? "Nothing right now" : owners(mine).joined(separator: ", "))
+            if !mine.isEmpty {
+                Figures(items: [("Now", NetFormat.rate(mine.reduce(0) { $0 + $1.rateIn + $1.rateOut })),
+                                ("Apps", "\(Set(mine.map(\.app)).count)"), ("Within", "\(Int(slowest * Plausibility.kmPerMs).formatted()) km")])
+                Text("Registered abroad, but answering too fast to be there.")
+                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                    .padding(.horizontal, Space.lg).padding(.vertical, Space.md).hairline(.top)
+                Servers(edges: mine, onLock: onLock)
+            }
         }
     }
 }
@@ -449,22 +427,21 @@ private struct NearbyFile: View {
 /// names no city.
 private struct HomeFile: View {
     @Environment(\.palette) private var palette
+    @Environment(\.privacy) private var privacy
     private var model = NetworkModel.shared
 
     var body: some View {
         let home = model.home
         VStack(alignment: .leading, spacing: 0) {
-            Header(title: "This Mac", subtitle: home.city.map { "In \($0.name), \(WorldData.shared.name($0.country))" }
-                   ?? "No city set: the map centres on your time zone")
-            Section(title: "Where it is") {
-                CityPicker(selection: home.city) { model.setHome($0) }
-                Text("Used only on this Mac, to judge how far servers can be from their round trip and to draw this Mac on the map.")
-                    .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).fixedSize(horizontal: false, vertical: true)
+            Header(title: "This Mac", subtitle: privacy ? "Location hidden" : home.city.map { "\($0.name), \(WorldData.shared.name($0.country))" }
+                   ?? "Placed by time zone")
+            if !privacy {
+                Section(title: "City") { CityPicker(selection: home.city) { model.setHome($0) } }
             }
             Section(title: "Connection") {
                 KeyValueRow("Interface", model.link.interface.map { "\($0)\(model.link.vpn ? " (tunnel)" : "")" } ?? "Offline", mono: true)
                     .padding(.horizontal, -Space.lg)
-                KeyValueRow("Address", AppModel.shared.privacy && model.link.ip != nil ? "•••••" : model.link.ip ?? "None", mono: true)
+                KeyValueRow("Address", model.link.ip ?? "None", mono: true)
                     .padding(.horizontal, -Space.lg)
                 KeyValueRow("Gateway", model.link.gateway ?? "None", mono: true).padding(.horizontal, -Space.lg)
                 KeyValueRow("DNS", model.link.dns ?? "None", mono: true).padding(.horizontal, -Space.lg)
@@ -483,14 +460,14 @@ struct CityPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack {
-                FilterField(text: $query, prompt: selection.map { "\($0.name), \($0.country)" } ?? "Search for your city")
+                FilterField(text: $query, prompt: selection.map { "\($0.name), \($0.country)" } ?? "Your city")
                 if selection != nil {
-                    Button("Clear") { onPick(nil) }.buttonStyle(.lowtide(.quiet, size: .small)).help("Forget the city; use the time zone")
+                    Button("Clear") { onPick(nil) }.buttonStyle(.lowtide(.quiet, size: .small)).help("Use the time zone")
                 }
             }
             let results = City.search(query).prefix(6)
             if !query.isEmpty, results.isEmpty {
-                Text("No city by that name. Try a larger one nearby.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("Not found. Try a larger city nearby.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
             }
             ForEach(Array(results)) { city in
                 HUDRow {

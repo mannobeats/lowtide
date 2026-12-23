@@ -16,15 +16,16 @@ private struct QuickConnectSheet: View {
     let close: () -> Void
 
     var body: some View {
-        DevSheet("Quick connect", description: "Open an SSH session without saving the host.", width: 400) {
-            DevField("Address", hint: problem ?? "For example root@1.2.3.4 or ubuntu@server.example.com:2222") {
-                TextField("user@host[:port]", text: $target)
+        DevSheet("Quick connect", width: 400) {
+            DevField("Address") {
+                TextField("user@server.example.com:22", text: $target)
                     .devField()
                     .font(.mono(.sm))
                     .focused($focused)
                     .onSubmit(connect)
                     .onChange(of: target) { _, _ in problem = nil }
             }
+            if let problem { DevProblem(problem) }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
             Button("Connect", action: connect).buttonStyle(.primary).keyboardShortcut(.defaultAction)
@@ -35,11 +36,11 @@ private struct QuickConnectSheet: View {
 
     private func connect() {
         guard let parsed = SSHCommand.parseTarget(target) else {
-            problem = "Couldn't read that address. Use user@host or user@host:port."
+            problem = "Write it as user@host or user@host:port"
             return
         }
         guard !parsed.user.isEmpty else {
-            problem = "Include a username: user@host."
+            problem = "Add the user: user@host"
             return
         }
         do {

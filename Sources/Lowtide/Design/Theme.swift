@@ -18,10 +18,22 @@ struct ThemeFile: Codable, Identifiable, Hashable {
 /// Roles name a job, never a look. Views read `@Environment(\.palette)`.
 struct Palette: Equatable {
     var dark: Bool
+    /// Navigation takes each space's hue. One-colour themes (Amber, Phosphor…)
+    /// keep their own accent instead.
+    var huedSpaces: Bool
     var panel, terminal, bg, surface, overlay: ColorValue
     var ink, ink2, ink3, ink4: ColorValue
     var brand, onBrand, ok, warn, bad: ColorValue
 
+    /// The light on a raised edge: brighter where it faces up, almost gone
+    /// below. Every card, control and floating bar shares it.
+    var edgeTop: ColorValue { dark ? ink.opacity(0.17) : ColorValue(r: 1, g: 1, b: 1, a: 0.95) }
+    var edgeBottom: ColorValue { dark ? ink.opacity(0.055) : ink.opacity(0.13) }
+    var edge: LinearGradient { LinearGradient(colors: [edgeTop.color, edgeBottom.color], startPoint: .top, endPoint: .bottom) }
+    /// A card's face: a hair lighter at the top.
+    var face: LinearGradient {
+        LinearGradient(colors: [surface.mixed(with: ink, dark ? 0.965 : 1).color, surface.color], startPoint: .top, endPoint: .bottom)
+    }
     var fill: ColorValue { ink.opacity(0.06) }
     var hover: ColorValue { ink.opacity(0.06) }
     var selected: ColorValue { ink.opacity(0.10) }
@@ -38,7 +50,12 @@ struct Palette: Equatable {
 
     /// A space's hue at the top of the canvas.
     func wash(hue: Double) -> ColorValue {
-        .oklch(dark ? 0.6 : 0.72, dark ? 0.13 : 0.10, hue, 0.12)
+        .oklch(dark ? 0.62 : 0.74, dark ? 0.14 : 0.10, hue, dark ? 0.20 : 0.16)
+    }
+
+    /// Where you are: the current space's glyph, its page in the source list.
+    func place(_ hue: Double) -> ColorValue {
+        huedSpaces ? .oklch(dark ? 0.82 : 0.5, dark ? 0.11 : 0.12, hue) : brand
     }
 
     /// The hero art's rim light in a space's hue.
@@ -50,6 +67,7 @@ struct Palette: Equatable {
         func c(_ key: String) -> ColorValue? { file.colors[key].flatMap(ColorValue.parse) }
         guard let bg = c("bg"), let ink = c("ink"), let brand = c("brand") else { return nil }
         dark = file.scheme != "light"
+        huedSpaces = ["situation", "paper", "graphite"].contains(file.id)
         self.bg = bg
         panel = c("panel") ?? bg
         surface = c("surface") ?? bg
@@ -68,10 +86,10 @@ struct Palette: Equatable {
 
     static let fallback = Palette(ThemeFile(
         format: "lowtide-theme", version: 1, id: "situation", name: "Situation", scheme: "dark",
-        colors: ["bg": "oklch(0.183 0.008 255)", "panel": "oklch(0.15 0.008 255)",
-                 "surface": "oklch(0.215 0.008 255)", "overlay": "oklch(0.245 0.008 255)",
-                 "terminal": "oklch(0.155 0.008 255)", "ink": "oklch(0.97 0.003 255)",
-                 "ink2": "oklch(0.85 0.006 255)", "ink3": "oklch(0.69 0.009 255)",
+        colors: ["bg": "oklch(0.165 0.009 255)", "panel": "oklch(0.14 0.009 255)",
+                 "surface": "oklch(0.203 0.009 255)", "overlay": "oklch(0.245 0.008 255)",
+                 "terminal": "oklch(0.145 0.009 255)", "ink": "oklch(0.91 0.003 255)",
+                 "ink2": "oklch(0.80 0.006 255)", "ink3": "oklch(0.69 0.009 255)",
                  "ink4": "oklch(0.52 0.009 255)", "brand": "oklch(0.79 0.12 200)",
                  "onBrand": "oklch(0.2 0.035 200)"]))!
 }

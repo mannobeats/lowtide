@@ -171,6 +171,39 @@ public enum UpdateFeeds {
         ), id)
     }
 
+    private static let entities: [String: String] = [
+        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " ", "rsquo": "’", "lsquo": "‘", "rdquo": "”",
+        "ldquo": "“", "hellip": "…", "ndash": "–", "mdash": "—", "bull": "•", "middot": "·", "copy": "©", "reg": "®",
+        "trade": "™", "times": "×", "rarr": "→", "larr": "←", "eacute": "é", "uuml": "ü", "ouml": "ö", "auml": "ä",
+    ]
+
+    /// `&amp;`, `&#8217;` and `&#x2014;` as the characters they stand for;
+    /// one pass, so `&amp;lt;` stays `&lt;`.
+    static func decodeEntities(_ text: String) -> String {
+        var out = ""
+        var rest = Substring(text)
+        while let start = rest.firstIndex(of: "&") {
+            out += rest[..<start]
+            let after = rest.index(after: start)
+            guard let end = rest[after...].prefix(12).firstIndex(of: ";") else {
+                out += "&"
+                rest = rest[after...]
+                continue
+            }
+            let name = rest[after..<end]
+            let number = name.hasPrefix("#x") || name.hasPrefix("#X") ? UInt32(name.dropFirst(2), radix: 16)
+                : name.hasPrefix("#") ? UInt32(name.dropFirst()) : nil
+            if let value = number.flatMap(Unicode.Scalar.init).map({ String(Character($0)) }) ?? entities[String(name)] {
+                out += value
+                rest = rest[rest.index(after: end)...]
+            } else {
+                out += "&"
+                rest = rest[after...]
+            }
+        }
+        return out + rest
+    }
+
     /// Release notes as readable text: paragraphs and list items kept, tags
     /// and the common entities removed.
     public static func htmlToText(_ html: String) -> String {
@@ -192,11 +225,7 @@ public enum UpdateFeeds {
             rest = rest[rest.index(after: end)...]
         }
         out += rest
-        let decoded = out
-            .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&rsquo;", with: "’")
-            .replacingOccurrences(of: "&amp;", with: "&")
+        let decoded = decodeEntities(out)
         var text = ""
         var blank = 0
         for raw in decoded.split(separator: "\n", omittingEmptySubsequences: false) {

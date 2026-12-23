@@ -1,62 +1,50 @@
 import AppKit
 import LowtideKit
 
-/// Lowtide's markers in the menu bar.
+/// Lowtide's markers in the menu bar. They hide what's left of them by
+/// taking its room; nothing is captured, moved or redrawn, so hiding needs
+/// no permission.
 ///
-/// macOS 26, three, from left to right:
+/// macOS 27, from left to right:
+///
+/// always-hidden icons | `vault` chain | hidden icons | `divider` chain ‹ | shown icons
+///
+/// Each chain is a few blank items side by side (`MenuBarChain`): wide, it
+/// leaves no room for anything left of it; thin, it takes almost none. The
+/// divider ends in the ‹ that opens the hidden icons, an item of its own, so
+/// it stays put and lights up like any other icon when pressed.
+///
+/// macOS 26, three single markers:
 ///
 /// `always` | always-hidden icons | `hidden` | hidden icons | `chevron` | shown icons
 ///
-/// The always-hidden section is optional: new icons appear at the far left,
-/// so with it on they land always hidden. A marker hides everything to its
-/// left by growing so wide that those icons no longer fit and macOS drops
-/// them; it shrinks back to a thin line to show them.
-///
-/// macOS 27, two, from left to right:
-///
-/// `vault` | always-hidden icons | `divider` | hidden icons… shown icons
-///
-/// The `divider` is just too wide for the menu bar (`MenuBarFit`), so macOS
-/// moves it, and everything left of it, into its own overflow behind «, and
-/// « sits right beside the first shown icon. The optional `vault` is nearly
-/// as wide as the open overflow, so the icons left of it never fit there.
-/// No chevron: « is the way to them, and a second one would only repeat it.
-///
-/// Nothing is captured, moved or redrawn, so hiding needs no permission. The
-/// markers keep their place across launches through their autosave names.
+/// where one marker may be as wide as it likes.
 final class MenuBarMarkers: NSObject {
-    /// Wider than any menu bar: everything to the left is pushed off.
+    /// macOS 26: wider than any menu bar.
     static let push: CGFloat = 10_000
     /// A shown marker: a hairline with room to grab it.
     static let line: CGFloat = 9
+    /// The chevron's room at the end of the divider.
+    static let handle: CGFloat = 18
     private static let seededKey = "menubar.seeded"
 
     private var always: NSStatusItem?
     private var hidden: NSStatusItem?
     private var chevron: NSStatusItem?
-    private var divider: NSStatusItem?
-    private var vault: NSStatusItem?
-    /// The chevron was clicked: (secondary, option).
-    var onClick: ((Bool, Bool) -> Void)?
+    /// macOS 27's chains, from the right.
+    private var divider: [NSStatusItem] = []
+    private var vault: [NSStatusItem] = []
+    private var plan = MenuBarChain.Plan(pieces: 0, width: 0)
+    private var reveal: MenuBarReveal = .none
+    /// The chevron was clicked, or pressed by VoiceOver (no event then).
+    var onClick: ((NSEvent?) -> Void)?
+    /// A new icon is waiting behind the chevron.
+    var badge = false { didSet { if badge != oldValue { lay(reveal) } } }
 
-    var installed: Bool { chevron != nil || divider != nil }
+    var installed: Bool { chevron != nil || !divider.isEmpty }
 
     private static func positionKey(_ name: String) -> String {
         "NSStatusItem Preferred Position \(MenuBarLayout.markerPrefix)\(name)"
-    }
-
-    /// Where the markers first appear. A new status item lands left of every
-    /// other icon, which on a full menu bar is under the notch, out of sight.
-    /// So the chevron and the hidden marker start at the right end
-    /// (positions count from the right), and every other icon starts hidden,
-    /// as in Ice, one click from the bar under the chevron. After that, macOS
-    /// remembers wherever they're dragged.
-    private func seed() {
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: Self.seededKey) else { return }
-        defaults.set(0.0, forKey: Self.positionKey("chevron"))
-        defaults.set(1.0, forKey: Self.positionKey("hidden"))
-        defaults.set(true, forKey: Self.seededKey)
     }
 
     private func marker(_ name: String, label: String) -> NSStatusItem {
@@ -65,6 +53,124 @@ final class MenuBarMarkers: NSObject {
         item.button?.setAccessibilityIdentifier("\(MenuBarLayout.markerPrefix)\(name)")
         item.button?.setAccessibilityLabel(label)
         return item
+    }
+
+    func remove() {
+        for item in [always, hidden, chevron].compactMap({ $0 }) + divider + vault { NSStatusBar.system.removeStatusItem(item) }
+        (always, hidden, chevron) = (nil, nil, nil)
+        divider = []
+        vault = []
+        reveal = .none
+    }
+
+    // MARK: macOS 27
+
+    /// Makes the divider's chain, or adds the pieces a new display needs.
+    /// True when pieces were added to a chain that was there: they landed at
+    /// the far left and have to join it.
+    @discardableResult
+    func installChain(_ plan: MenuBarChain.Plan) -> Bool {
+        let had = max(divider.count - 1, 0)
+        self.plan = MenuBarChain.Plan(pieces: max(plan.pieces, had), width: plan.width)
+        extend(&divider, "divider", count: self.plan.pieces + 1)
+        if had == 0, let button = divider.first?.button {
+            divider[0].length = Self.handle
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(click(_:))
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        }
+        if !vault.isEmpty { extend(&vault, "vault", count: self.plan.pieces) }
+        lay(reveal)
+        return had > 0 && plan.pieces > had
+    }
+
+    private func extend(_ chain: inout [NSStatusItem], _ name: String, count: Int) {
+        for piece in MenuBarChain.names(name, count: count).dropFirst(chain.count) {
+            let item = marker(piece, label: name == "vault" ? "Always-hidden icons" : "Hidden icons")
+            item.length = 0
+            chain.append(item)
+        }
+    }
+
+    /// The always-hidden chain: added where a new item lands, left of every
+    /// icon, so turning it on hides nothing yet.
+    func setVault(_ on: Bool) {
+        if on, vault.isEmpty, !divider.isEmpty {
+            extend(&vault, "vault", count: plan.pieces)
+            lay(reveal)
+        } else if !on, !vault.isEmpty {
+            for item in vault { NSStatusBar.system.removeStatusItem(item) }
+            vault = []
+        }
+    }
+
+    var hasVault: Bool { !vault.isEmpty }
+    var dividerNames: [String] { MenuBarChain.names("divider", count: divider.count) }
+    var vaultNames: [String] { vault.isEmpty ? [] : MenuBarChain.names("vault", count: vault.count) }
+
+    /// Shows or hides the sections, at once.
+    func lay(_ reveal: MenuBarReveal) {
+        guard !divider.isEmpty else { return }
+        self.reveal = reveal
+        // The order keeps an icon from showing for a frame: grow from the
+        // left, shrink from the right.
+        let open = reveal != .none
+        let thin = { (item: NSStatusItem) in if item.length != 0 { item.length = 0 } }
+        let wide = { (item: NSStatusItem) in if item.length != CGFloat(self.plan.width) { item.length = CGFloat(self.plan.width) } }
+        vault.forEach(reveal == .all ? thin : wide)
+        divider.dropFirst().forEach(open ? thin : wide)
+        divider[0].button?.image = Self.chevron(open ? "chevron.right" : "chevron.left", badge: badge && !open)
+        divider[0].button?.setAccessibilityLabel(open ? "Hide menu bar icons" : "Show hidden menu bar icons")
+    }
+
+    /// The chevron, tinted by macOS like any icon, with a dot when a new icon
+    /// waits behind it.
+    private static func chevron(_ symbol: String, badge: Bool) -> NSImage? {
+        guard let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) else { return nil }
+        let image = NSImage(size: NSSize(width: handle, height: 22), flipped: false) { rect in
+            let size = glyph.size
+            glyph.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+            if badge {
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: rect.maxX - 6, y: rect.midY + 3, width: 4, height: 4)).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static var mouse: NSEvent? {
+        NSApp.currentEvent.flatMap { [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp].contains($0.type) ? $0 : nil }
+    }
+
+    /// Opens a menu under the chevron, as if it were its own.
+    func open(_ menu: NSMenu) {
+        guard let item = divider.first ?? chevron else { return }
+        // Once this click is over: a menu opened inside it closes with it.
+        DispatchQueue.main.async {
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+        }
+    }
+
+    // MARK: macOS 26
+
+    /// Where the markers first appear. A new status item lands left of every
+    /// other icon, which on a full menu bar is under the notch, out of sight.
+    /// So the chevron and the hidden marker start at the right end
+    /// (positions count from the right), and every other icon starts hidden,
+    /// one click from the chevron. After that, macOS remembers
+    /// wherever they're dragged.
+    private func seed() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: Self.seededKey) else { return }
+        defaults.set(0.0, forKey: Self.positionKey("chevron"))
+        defaults.set(1.0, forKey: Self.positionKey("hidden"))
+        defaults.set(true, forKey: Self.seededKey)
     }
 
     func install() {
@@ -78,54 +184,6 @@ final class MenuBarMarkers: NSObject {
         chevron.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         self.chevron = chevron
         hidden = marker("hidden", label: "Hidden icons start here")
-    }
-
-    /// macOS 27's divider. A new name, so a marker left from macOS 26 (or
-    /// from before this worked on 27) doesn't come back somewhere that would
-    /// suddenly hide icons people can see now.
-    func installDivider() {
-        guard divider == nil else { return }
-        let item = marker("divider", label: "Icons left of this are hidden behind «")
-        item.button?.image = nil
-        divider = item
-    }
-
-    /// The divider's width, in points.
-    var dividerWidth: Double { Double(divider?.length ?? MenuBarMarkers.line) }
-
-    func setDivider(_ width: Double) {
-        guard let divider, abs(Double(divider.length) - width) >= 0.5 else { return }
-        divider.length = CGFloat(width)
-    }
-
-    /// macOS 27's always-hidden marker: added where a new status item lands,
-    /// left of every icon, so turning it on hides nothing yet.
-    func setVault(_ on: Bool) {
-        if on, vault == nil {
-            let item = marker("vault", label: "Always-hidden icons are left of this")
-            item.button?.image = nil
-            vault = item
-        } else if !on, let item = vault {
-            NSStatusBar.system.removeStatusItem(item)
-            vault = nil
-        }
-    }
-
-    var hasVault: Bool { vault != nil }
-    var vaultWidth: Double { Double(vault?.length ?? MenuBarMarkers.line) }
-
-    func setVault(width: Double) {
-        guard let vault, abs(Double(vault.length) - width) >= 0.5 else { return }
-        vault.length = CGFloat(width)
-    }
-
-    func remove() {
-        for item in [always, hidden, chevron, divider, vault].compactMap({ $0 }) { NSStatusBar.system.removeStatusItem(item) }
-        always = nil
-        hidden = nil
-        chevron = nil
-        divider = nil
-        vault = nil
     }
 
     /// Adds or takes away the always-hidden marker. A new one lands at the
@@ -144,10 +202,7 @@ final class MenuBarMarkers: NSObject {
     }
 
     @objc private func click(_ sender: Any?) {
-        let event = NSApp.currentEvent
-        let flags = event?.modifierFlags ?? []
-        let secondary = event?.type == .rightMouseDown || flags.contains(.control)
-        onClick?(secondary, flags.contains(.option))
+        onClick?(Self.mouse)
     }
 
     private func show(_ item: NSStatusItem, _ shown: Bool, push: CGFloat = MenuBarMarkers.push) {
@@ -155,7 +210,7 @@ final class MenuBarMarkers: NSObject {
         item.button?.image = shown ? Self.hairline : nil
     }
 
-    /// macOS 26: shows or hides the sections.
+    /// Shows or hides the sections.
     func set(_ reveal: MenuBarReveal) {
         if let hidden { show(hidden, reveal != .none) }
         if let always { show(always, reveal == .all) }

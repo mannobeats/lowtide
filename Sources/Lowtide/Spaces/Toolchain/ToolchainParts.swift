@@ -50,16 +50,6 @@ extension InventoryItem {
     }
 }
 
-/// A list on a card, rows edge to edge with hairlines between them.
-struct ToolListCard<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(spacing: 0) { content }
-            .clipShape(.rect(cornerRadius: Radius.lg))
-            .card()
-    }
-}
-
 /// Hover fill for rows people click.
 struct ToolRowHover: ViewModifier {
     @Environment(\.palette) private var palette
@@ -114,80 +104,120 @@ struct ToolCommandLine: View {
     }
 }
 
-/// The bar that floats over a list while rows are ticked.
-struct ToolSelectionBar<Actions: View>: View {
+/// What happened lately, newest first. Packages updated together are one line.
+struct RecentToolActivity: View {
     @Environment(\.palette) private var palette
-    let count: Int
-    let noun: (String, String)
-    var status: String?
-    let clear: () -> Void
-    @ViewBuilder var actions: Actions
+    let batches: [ActivityBatch]
 
     var body: some View {
-        if count > 0 {
-            HStack(spacing: Space.md) {
-                Text("\(count.formatted()) \(count == 1 ? noun.0 : noun.1) selected")
-                    .font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).monospacedDigit()
-                if let status { Text(status).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1) }
-                Spacer(minLength: Space.md)
-                actions
-                IconButton("xmark", help: "Clear selection", action: clear)
+        VStack(spacing: 0) {
+            ForEach(batches.prefix(6)) { batch in
+                Hairline(inset: Space.lg + 32)
+                HStack(spacing: Space.md) {
+                    Image(systemName: Self.symbol(batch)).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle((batch.succeeded ? palette.ink3 : palette.bad).color)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    Text(batch.title).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).layoutPriority(1)
+                    if let detail = batch.detail {
+                        Text(detail).font(batch.entries.count == 1 ? .mono(.xs) : .ui(.xs)).foregroundStyle(palette.ink3.color)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: Space.sm)
+                    Text(batch.sourceName).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                    Text(LowtideFormat.ago(batch.at)).font(.ui(.xs)).foregroundStyle(palette.ink4.color).monospacedDigit()
+                        .frame(width: 84, alignment: .trailing)
+                        .help(batch.at.formatted(date: .abbreviated, time: .shortened))
+                }
+                .padding(.horizontal, Space.lg)
+                .frame(height: 38)
+                .help((batch.entries[0].detail ?? "").masked)
+                .accessibilityElement(children: .combine)
             }
-            .padding(.leading, Space.lg)
-            .padding(.trailing, Space.xs)
-            .padding(.vertical, Space.xs)
-            .frame(maxWidth: 560)
-            .overlaySurface()
-            .padding(.bottom, Space.lg)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    static func symbol(_ batch: ActivityBatch) -> String {
+        guard batch.succeeded else { return "exclamationmark.circle" }
+        return switch batch.action.lowercased() {
+        case "update": "arrow.up.circle"
+        case "uninstall", "remove": "trash"
+        case "install": "plus.circle"
+        default: "checkmark.circle"
         }
     }
 }
 
-/// Recent operations, newest first: a dot, what happened, where, when,
-/// and a live status line.
-struct RecentToolActivity: View {
+/// Every package of a manager as a cell, the ones behind first and lit.
+/// One drawing, however many there are.
+struct PackageCells: View {
     @Environment(\.palette) private var palette
-    let entries: [ActivityEntry]
-    var loaded = true
-    let status: String
+    @Environment(\.spaceHue) private var hue
+    let packages: [ToolPackage]
+    @Binding var hovered: ToolPackage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if entries.isEmpty, loaded {
-                Text("No operations yet. Updates and removals land here.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).frame(height: 32)
-            }
-            ForEach(entries.prefix(7)) { entry in
-                HStack(spacing: 10) {
-                    Circle().fill((entry.succeeded ? palette.ok : palette.bad).color).frame(width: 6, height: 6)
-                        .accessibilityLabel(entry.succeeded ? "Done" : "Failed")
-                    Text(Self.describe(entry)).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                        .help(entry.detail ?? "")
-                    Spacer(minLength: Space.sm)
-                    Text(entry.sourceName).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
-                    Text(Self.stamp(entry.createdAt)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                        .monospacedDigit().frame(width: 64, alignment: .trailing)
+        CellLayout(count: packages.count) {
+            Canvas { context, size in
+                let columns = CellLayout.columns(size.width)
+                let quiet = palette.hueTint(hue).opacity(palette.dark ? 0.26 : 0.32).color
+                let unknown = palette.lineStrong.color
+                for (index, package) in packages.enumerated() {
+                    let rect = CellLayout.rect(index, columns: columns)
+                    let color = package.needsUpdate ? palette.warn.color : !package.checked ? unknown : quiet
+                    context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+                    if package.id == hovered?.id {
+                        context.stroke(Path(roundedRect: rect.insetBy(dx: -1.5, dy: -1.5), cornerRadius: 3), with: .color(palette.ink.color), lineWidth: 1.5)
+                    }
                 }
-                .frame(height: 32)
             }
-            HStack(spacing: 10) {
-                Circle().fill(palette.brand.color).frame(width: 6, height: 6)
-                Text(status).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            .contentShape(.rect)
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point): hovered = package(at: point)
+                case .ended: hovered = nil
+                }
             }
-            .frame(height: 28)
-            .padding(.top, Space.xs)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
+        .accessibilityHidden(true)
     }
 
-    static func describe(_ entry: ActivityEntry) -> String {
-        let versions = entry.previousVersion.flatMap { previous in entry.resultingVersion.map { " \(previous) → \($0)" } } ?? ""
-        return "\(entry.action.capitalized) \(entry.itemName)\(versions)"
+    @State private var width: CGFloat = 0
+
+    private func package(at point: CGPoint) -> ToolPackage? {
+        let columns = CellLayout.columns(width)
+        let column = Int(point.x / CellLayout.step), row = Int(point.y / CellLayout.step)
+        guard column >= 0, row >= 0, column < columns else { return nil }
+        let index = row * columns + column
+        return packages.indices.contains(index) ? packages[index] : nil
+    }
+}
+
+/// As tall as `count` cells need at the width it gets.
+nonisolated struct CellLayout: Layout {
+    let count: Int
+    static let side: CGFloat = 9
+    static let step: CGFloat = 12
+
+    /// SwiftUI also asks with no width, zero and infinity: endless room is one row.
+    static func columns(_ width: CGFloat) -> Int {
+        guard width.isFinite else { return width == .infinity ? 1 << 20 : 1 }
+        return max(1, Int(min(width, 1e6) + step - side) / Int(step))
+    }
+    static func rect(_ index: Int, columns: Int) -> CGRect {
+        CGRect(x: CGFloat(index % columns) * step + 1.5, y: CGFloat(index / columns) * step + 1.5, width: side, height: side)
     }
 
-    static func stamp(_ date: Date) -> String {
-        Calendar.current.isDateInToday(date)
-            ? date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
-            : date.formatted(.dateTime.day().month(.abbreviated))
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 240, height: 0)).width
+        guard width > 0 else { return CGSize(width: 0, height: Self.step + 1) }
+        let columns = Self.columns(width)
+        return CGSize(width: width, height: CGFloat((max(count, 1) + columns - 1) / columns) * Self.step + 1)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0 else { return }
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

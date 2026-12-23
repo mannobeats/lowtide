@@ -24,11 +24,12 @@ struct FilterField: View {
                 .buttonStyle(.plain).help("Clear")
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
         .frame(maxWidth: width)
-        .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(focused ? palette.ring.color : palette.line.color, lineWidth: focused ? 2 : 1))
+        .background(palette.fill.color, in: .capsule)
+        .overlay(Capsule().strokeBorder(focused ? palette.ring.color : palette.line.color, lineWidth: focused ? 2 : 1).allowsHitTesting(false))
+        .animation(Motion.fast, value: focused)
     }
 }
 
@@ -102,13 +103,13 @@ struct ConfirmRequest: Identifiable {
 extension View {
     /// Shows a native confirmation for a pending request.
     func confirmation(_ request: Binding<ConfirmRequest?>) -> some View {
-        alert(request.wrappedValue?.title ?? "", isPresented: Binding(
+        alert(request.wrappedValue?.title.masked ?? "", isPresented: Binding(
             get: { request.wrappedValue != nil }, set: { if !$0 { request.wrappedValue = nil } }
         ), presenting: request.wrappedValue) { item in
             Button(item.confirm, role: item.destructive ? .destructive : nil) { item.action() }
             Button("Cancel", role: .cancel) {}
         } message: { item in
-            Text(item.message)
+            Text(item.message.masked)
         }
     }
 }

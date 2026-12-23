@@ -343,7 +343,7 @@ final class SecureChord {
         poll()
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             MainActor.assumeIsolated { SecureChord.shared.poll() }
-        }
+        }.tolerance = 0.2
     }
 
     /// Registers (or drops) the hotkey as Secure Input comes and goes, the
@@ -442,6 +442,8 @@ final class Hotkey: @unchecked Sendable {
     private var taps: [(port: CFMachPort, source: CFRunLoopSource)] = []
     /// When the stale check first read the keyboard at rest during a hold.
     private var neutralSince: UInt64?
+    /// Runs only while the shortcut is held.
+    private var staleCheck: Timer?
     private var trusted = false
     private var activity: NSObjectProtocol?
     /// What reached the tap since the last report, by kind (never which
@@ -506,15 +508,15 @@ final class Hotkey: @unchecked Sendable {
             "post": CGPreflightPostEventAccess(), "secure": IsSecureEventInputEnabled(),
         ])
         attach()
-        repeatEvery(10) { [unowned self] in self.reportHeard() }
+        repeatEvery(60) { [unowned self] in self.reportHeard() }
         repeatEvery(5) { [unowned self] in self.checkHealth() }
         repeatEvery(2) { [unowned self] in self.checkAccess() }
-        repeatEvery(0.5) { [unowned self] in self.checkStale() }
         CFRunLoopRun()
     }
 
     private func repeatEvery(_ seconds: TimeInterval, _ body: @escaping () -> Void) {
         let timer = Timer(timeInterval: seconds, repeats: true) { _ in body() }
+        timer.tolerance = seconds / 4
         RunLoop.current.add(timer, forMode: .common)
     }
 
@@ -624,8 +626,13 @@ final class Hotkey: @unchecked Sendable {
     /// or Secure Input) ends once the keyboard has read neutral on two checks
     /// in a row; one neutral read can race a press in flight.
     private func checkStale() {
-        let held = locked { active }
-        guard held, Keys.neutral() else {
+        guard locked({ active }) else {
+            staleCheck?.invalidate()
+            staleCheck = nil
+            neutralSince = nil
+            return
+        }
+        guard Keys.neutral() else {
             neutralSince = nil
             return
         }
@@ -668,6 +675,11 @@ final class Hotkey: @unchecked Sendable {
         if recorded != nil { recorder = nil }
         lock.unlock()
         if let produced { emit(produced, at) }
+        if produced == .press, staleCheck == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [unowned self] _ in self.checkStale() }
+            RunLoop.current.add(timer, forMode: .common)
+            staleCheck = timer
+        }
         if let recorded, let report { DispatchQueue.main.async { report(recorded) } }
         return swallow ? nil : pass
     }

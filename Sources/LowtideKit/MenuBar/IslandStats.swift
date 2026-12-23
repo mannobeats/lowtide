@@ -22,7 +22,8 @@ public struct IslandStats: Equatable, Sendable {
 
 /// Takes `IslandStats` samples; rates come from the difference between two.
 public struct IslandSampler: Sendable {
-    private var lastTicks: (busy: UInt64, total: UInt64)?
+    private var lastTicks: [UInt32]?
+    private var lastCPU: Double?
     private var lastBytes: (down: UInt64, up: UInt64, at: Date)?
 
     public init() {}
@@ -30,9 +31,9 @@ public struct IslandSampler: Sendable {
     public mutating func sample(now: Date = Date()) -> IslandStats {
         var stats = IslandStats()
         if let ticks = Self.cpuTicks() {
-            if let last = lastTicks, ticks.total > last.total {
-                stats.cpu = Double(ticks.busy - last.busy) / Double(ticks.total - last.total)
-            }
+            // Asked again too soon, macOS repeats its last answer.
+            if let last = lastTicks, let load = Self.load(from: last, to: ticks) { lastCPU = load }
+            stats.cpu = lastCPU
             lastTicks = ticks
         }
         stats.memory = Self.memoryUsed()
@@ -48,7 +49,15 @@ public struct IslandSampler: Sendable {
         return stats
     }
 
-    static func cpuTicks() -> (busy: UInt64, total: UInt64)? {
+    /// The busy share between two readings of user, system, idle and nice
+    /// ticks. The counters are 32 bits and start over after some weeks.
+    static func load(from last: [UInt32], to now: [UInt32]) -> Double? {
+        let spent = zip(now, last).map { Double($0 &- $1) }
+        let total = spent.reduce(0, +)
+        return total > 0 ? (total - spent[2]) / total : nil
+    }
+
+    static func cpuTicks() -> [UInt32]? {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.stride / MemoryLayout<integer_t>.stride)
         let result = withUnsafeMutablePointer(to: &info) {
@@ -57,9 +66,7 @@ public struct IslandSampler: Sendable {
             }
         }
         guard result == KERN_SUCCESS else { return nil }
-        let user = UInt64(info.cpu_ticks.0), system = UInt64(info.cpu_ticks.1)
-        let idle = UInt64(info.cpu_ticks.2), nice = UInt64(info.cpu_ticks.3)
-        return (user + system + nice, user + system + nice + idle)
+        return [info.cpu_ticks.0, info.cpu_ticks.1, info.cpu_ticks.2, info.cpu_ticks.3]
     }
 
     /// The share of memory in use the way Activity Monitor counts it: app

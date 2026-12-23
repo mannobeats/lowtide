@@ -1,8 +1,8 @@
 import LowtideKit
 import SwiftUI
 
-/// Developer › Toolchain › Overview: what needs you across every package
-/// manager, each manager's share that's behind, and the recent operations.
+/// Developer › Toolchain › Overview: every package on this Mac as a cell,
+/// by manager, the ones behind lit; and what happened lately.
 struct ToolchainPage: View {
     @Environment(\.palette) private var palette
     private var model = ToolchainModel.shared
@@ -11,7 +11,7 @@ struct ToolchainPage: View {
         var id: String
         var name: String
         var icon: String
-        var total: Int
+        var packages: [ToolPackage]
         var outdated: Int
         var loading: Bool
         var error: String?
@@ -24,12 +24,12 @@ struct ToolchainPage: View {
             .map { source in
                 let scan = model.scans[source.id]
                 let packages = model.packages(source.id) ?? []
-                return ManagerRow(id: source.id, name: source.name, icon: source.icon, total: packages.count,
-                                  outdated: packages.filter(\.needsUpdate).count,
+                return ManagerRow(id: source.id, name: source.name, icon: source.icon, packages: packages,
+                                  outdated: packages.count(where: \.needsUpdate),
                                   loading: scan?.loading ?? true, error: scan?.error)
             }
-            .filter { $0.loading || $0.total > 0 || $0.error != nil }
-            .sorted { $0.outdated > $1.outdated }
+            .filter { $0.loading || !$0.packages.isEmpty || $0.error != nil }
+            .sorted { ($0.outdated, $0.packages.count) > ($1.outdated, $1.packages.count) }
     }
 
     var body: some View {
@@ -41,24 +41,24 @@ struct ToolchainPage: View {
                     Button("Review updates") { AppModel.shared.open(.appsUpdates) }
                         .buttonStyle(.primary)
                 }
-                Button {
-                    model.refresh()
-                } label: {
-                    Label(model.isScanning ? "Checking…" : "Rescan", systemImage: "arrow.clockwise")
+                Button { model.refresh() } label: {
+                    Label(model.isScanning ? "Checking…" : "Check again", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(total > 0 ? .quiet : .secondary)
                 .disabled(model.isScanning)
-                .help("Check every package manager and registry again")
             }
         } content: {
             OperationsPane()
-            Pane("Package managers", subtitle: managers.isEmpty ? nil : managers.count.formatted()) {
-                VStack(spacing: 0) {
+            if managers.isEmpty, !model.isScanning {
+                EmptyState("No package managers here", symbol: "shippingbox", message: "Homebrew, npm, Cargo and others show up once they're installed.")
+                    .frame(height: 240)
+                    .card()
+            } else {
+                Pane("Installed") {
+                    if total > 0 { CellLegend() }
+                } content: {
                     if managers.isEmpty {
-                        Text(model.isScanning ? "Looking for package managers…" : "No package managers found on this Mac.")
-                            .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Space.lg).padding(.bottom, Space.md)
+                        SkeletonRows(count: 4, rowHeight: 56)
                     }
                     ForEach(managers) { row in
                         Hairline()
@@ -69,90 +69,100 @@ struct ToolchainPage: View {
                     }
                 }
             }
-            Pane("Recent activity") {
-                Button("Show all") { model.historyOpen = true }
-                    .buttonStyle(.lowtide(.quiet, size: .small))
-                    .disabled(model.activity.isEmpty)
-            } content: {
-                RecentToolActivity(entries: model.activity, loaded: model.activityLoaded, status: status)
-                    .padding(.horizontal, Space.lg).padding(.bottom, Space.sm)
+            if !model.batches.isEmpty {
+                Pane("Recent activity") {
+                    Button("Show all") { model.historyOpen = true }
+                        .buttonStyle(.lowtide(.quiet, size: .small))
+                } content: {
+                    RecentToolActivity(batches: model.batches)
+                }
             }
         }
         .onAppear { model.start(); model.refreshIfStale() }
         .sheet(isPresented: Bindable(model).historyOpen) { PackageHistorySheet() }
     }
 
-    private var status: String {
-        if model.isScanning { return "Checking package managers…" }
-        return model.lastScan.map { "Checked \(LowtideFormat.ago($0))" } ?? "Not checked yet"
-    }
-
     /// The answer to "what needs me?", in one sentence.
     private func headline(_ managers: [ManagerRow], total: Int) -> String {
-        if model.isLoading { return "Checking your toolchain for updates" }
+        if model.isLoading { return "Checking your toolchain" }
         if total == 0 {
-            let failed = managers.filter { $0.error != nil && $0.total == 0 }.map(\.name)
-            return failed.isEmpty ? "Your toolchain is up to date" : "\(Self.list(failed)) couldn't be checked"
+            let failed = managers.filter { $0.error != nil && $0.packages.isEmpty }.map(\.name)
+            return failed.isEmpty ? "Your toolchain is up to date" : "\(ToolList.names(failed)) couldn't be checked"
         }
-        return "\(LowtideFormat.count(total, "update")) waiting in \(Self.list(managers.filter { $0.outdated > 0 }.map(\.name)))"
+        return "\(LowtideFormat.count(total, "update")) waiting in \(ToolList.names(managers.filter { $0.outdated > 0 }.map(\.name)))"
     }
 
     private func detail(_ managers: [ManagerRow]) -> String? {
-        let installed = managers.reduce(0) { $0 + $1.total }
+        let installed = managers.reduce(0) { $0 + $1.packages.count }
         guard installed > 0 else { return nil }
-        return "\(LowtideFormat.count(installed, "package")) across \(LowtideFormat.count(managers.count, "manager"))"
-    }
-
-    static func list(_ names: [String], limit: Int = 2) -> String {
-        if names.count <= limit { return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last! }
-        return "\(names.prefix(limit).joined(separator: ", ")) and \(LowtideFormat.count(names.count - limit, "other"))"
+        let counts = "\(LowtideFormat.count(installed, "package")) from \(LowtideFormat.count(managers.count, "manager"))"
+        return counts + (model.lastScan.map { " · Checked \(LowtideFormat.ago($0))" } ?? "")
     }
 }
 
-/// A package manager and how much of it is behind.
+/// What a lit cell means.
+private struct CellLegend: View {
+    @Environment(\.palette) private var palette
+    var body: some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(palette.warn.color).frame(width: CellLayout.side, height: CellLayout.side)
+            Text("Update waiting").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A package manager and everything it installed, one cell each. Pointing
+/// at a cell names it; a click opens the manager.
 private struct ManagerRowView: View {
     @Environment(\.palette) private var palette
     let row: ToolchainPage.ManagerRow
     let open: () -> Void
-    @State private var hovering = false
+    @State private var hovered: ToolPackage?
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: Space.md) {
-                SourceTile(mark: row.icon)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                    Text(meta).font(.ui(.xs)).foregroundStyle((row.error != nil && row.total == 0 ? palette.bad : palette.ink3).color)
-                        .lineLimit(1)
+            HStack(alignment: .center, spacing: Space.lg) {
+                HStack(spacing: Space.md) {
+                    SourceTile(mark: row.icon)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+                        Text(meta).font(.ui(.xs)).monospacedDigit().foregroundStyle(tone.color)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                 }
-                Spacer(minLength: Space.md)
-                if row.outdated > 0 {
-                    // The share of this manager that's behind, at a glance.
-                    Meter(value: max(0.06, Double(row.outdated) / Double(max(row.total, 1))), tone: .warn)
-                        .frame(width: 96)
-                        .accessibilityHidden(true)
-                    Text(row.outdated.formatted()).font(.ui(.sm, .medium)).foregroundStyle(palette.warn.color)
-                        .monospacedDigit().frame(width: 32, alignment: .trailing)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle((hovering ? palette.ink3 : palette.ink4).color)
+                .frame(width: 220, alignment: .leading)
+                PackageCells(packages: row.packages, hovered: $hovered)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.ink4.color)
             }
             .padding(.horizontal, Space.lg)
-            .frame(minHeight: 48)
+            .padding(.vertical, 10)
+            .frame(minHeight: 56)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
         .toolRowHover()
-        .help(row.error ?? "Open \(row.name)")
-        .contextMenu { Button("Open \(row.name)", action: open) }
+        .help(row.error?.masked ?? "")
+        .accessibilityLabel("\(row.name), \(LowtideFormat.count(row.packages.count, "package")), \(row.outdated) to update")
+        .contextMenu {
+            Button("Open \(row.name)", action: open)
+            if row.outdated > 0 { Button("Review Updates") { AppModel.shared.open(.appsUpdates) } }
+        }
+    }
+
+    private var failed: Bool { row.error != nil && row.packages.isEmpty }
+    private var tone: ColorValue {
+        if let hovered { return hovered.needsUpdate ? palette.warn : palette.ink2 }
+        return failed ? palette.bad : row.outdated > 0 ? palette.warn : palette.ink3
     }
 
     private var meta: String {
-        if row.loading && row.total == 0 { return "Checking…" }
-        if let error = row.error, row.total == 0 { return "Couldn't read: \(error)" }
-        if row.outdated > 0 { return "\(row.outdated) of \(row.total) out of date" }
-        return "\(LowtideFormat.count(row.total, "package")), all up to date"
+        if let hovered {
+            let step = hovered.needsUpdate ? hovered.latestVersion.map { " → \($0)" } ?? "" : ""
+            return "\(hovered.name) \(hovered.currentVersion)\(step)"
+        }
+        if row.packages.isEmpty { return failed ? "Couldn't be read" : "Checking…" }
+        return row.outdated > 0 ? "\(row.outdated) of \(row.packages.count) behind" : LowtideFormat.count(row.packages.count, "package")
     }
 }
 
@@ -268,8 +278,8 @@ private struct HistoryRow: View {
                     }
                 }
                 if let detail = entry.detail {
-                    Text(detail).font(.ui(.xs)).foregroundStyle((entry.succeeded ? palette.ink3 : palette.bad).color)
-                        .lineLimit(1).help(detail)
+                    Text(detail.masked).font(.ui(.xs)).foregroundStyle((entry.succeeded ? palette.ink3 : palette.bad).color)
+                        .lineLimit(1).help(detail.masked)
                 }
             }
             Spacer(minLength: Space.sm)

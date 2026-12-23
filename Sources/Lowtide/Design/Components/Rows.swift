@@ -23,9 +23,9 @@ struct ListRow<Leading: View, Trailing: View>: View {
         HStack(spacing: Space.md) {
             leading
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
+                Text(title.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+                    Text(subtitle.masked)
                         .font(monoSubtitle ? .mono(.xxs) : .ui(.xs))
                         .foregroundStyle(palette.ink3.color)
                         .lineLimit(1).truncationMode(.middle)
@@ -60,7 +60,7 @@ struct KeyValueRow: View {
         HStack(alignment: .firstTextBaseline) {
             Text(key).font(.ui(.sm)).foregroundStyle(palette.ink3.color)
             Spacer(minLength: Space.md)
-            Text(value)
+            Text(value.masked)
                 .font(mono ? .mono(.xs) : .ui(.sm))
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
                 .textSelection(.enabled)
@@ -100,10 +100,10 @@ struct StatTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-            Text(value).font(.title(.xl)).monospacedDigit()
+            Text(value.masked).font(.title(.xl)).monospacedDigit()
                 .foregroundStyle((tone == .neutral ? palette.ink : tone.color(palette)).color)
                 .contentTransition(.numericText())
-            if let detail { Text(detail).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1) }
+            if let detail { Text(detail.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: Space.lg)

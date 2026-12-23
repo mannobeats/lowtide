@@ -50,11 +50,11 @@ struct Feature: Identifiable {
         Feature(kind: .space(.apps), label: "Apps", blurb: "Update, remove and clean up apps", glyph: "apps",
                 needs: [.fullDisk, .appManagement]),
         // Cleanup scans Downloads, Desktop and Documents.
-        Feature(kind: .space(.cleanup), label: "Cleanup", blurb: "Free up space and find what fills your disk", glyph: "cleanup",
+        Feature(kind: .space(.cleanup), label: "Cleanup", blurb: "Free up space", glyph: "cleanup",
                 needs: [.fullDisk]),
         // Permissions reads TCC.db and lists login items through System Events;
         // canary, exposure and tripwire alerts notify while hidden.
-        Feature(kind: .space(.protection), label: "Protection", blurb: "Threats, permissions, exposed secrets and decoys",
+        Feature(kind: .space(.protection), label: "Protection", blurb: "Threats, permissions and exposed secrets",
                 glyph: "protection", needs: [.fullDisk, .automation, .notifications]),
         // Alerts become notifications while the window is closed.
         Feature(kind: .space(.network), label: "Network", blurb: "Every connection, live", glyph: "network", needs: [.notifications]),
@@ -69,10 +69,10 @@ struct Feature: Identifiable {
         Feature(kind: .extension(.widgets), label: "Menu bar widgets", blurb: "CPU, memory and network in the menu bar",
                 glyph: "widgets", needs: []),
         // Names, opens and moves icons; hiding alone needs nothing.
-        Feature(kind: .extension(.menubar), label: "Menu bar manager", blurb: "Hide and arrange menu bar icons, like Bartender",
+        Feature(kind: .extension(.menubar), label: "Menu bar manager", blurb: "Tuck away menu bar icons",
                 glyph: "menubar", needs: [.accessibility]),
         // The microphone, and ⌘V into the app you're in.
-        Feature(kind: .extension(.dictation), label: "Dictation", blurb: "Speak, and it's typed. Recognised on this Mac",
+        Feature(kind: .extension(.dictation), label: "Dictation", blurb: "Speak, and it’s typed",
                 glyph: "dictation", needs: [.microphone, .accessibility]),
     ]
 
@@ -152,18 +152,15 @@ struct AccessRow: View {
     @State private var asked = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: Space.lg) {
+        HStack(spacing: Space.lg) {
             Image(systemName: access.symbol)
                 .font(.system(size: 17))
                 .foregroundStyle((allowed ? palette.ok : palette.ink3).color)
                 .frame(width: 22)
-                .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(access.title).font(.ui(.base)).foregroundStyle(palette.ink.color)
-                Text(access.why).font(.ui(.sm)).foregroundStyle(palette.ink2.color).fixedSize(horizontal: false, vertical: true)
-                Text(asked && !allowed ? access.hint : "For \(Self.list(by))")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.top, 2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(asked && !allowed ? access.hint : access.why)
+                    .font(.ui(.sm)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Space.md)
             Group {
@@ -180,7 +177,8 @@ struct AccessRow: View {
             }
             .frame(minWidth: 112, alignment: .trailing)
         }
-        .padding(.vertical, 14)
+        .help("For \(Self.list(by))")
+        .padding(.vertical, Space.md)
         .animation(Motion.base, value: allowed)
     }
 
@@ -249,7 +247,6 @@ struct EnableSheet: View {
             let allowed = needed.allSatisfy { enabler.watch.isAllowed($0.0) }
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Turn on \(feature.label)").font(.title(.lg)).foregroundStyle(palette.ink.color)
-                Text("macOS asks once, now, and Lowtide keeps it for next time.").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                 VStack(spacing: 0) {
                     ForEach(Array(needed.enumerated()), id: \.element.0) { index, item in
                         if index > 0 { Hairline() }
@@ -284,27 +281,21 @@ struct ExtensionEntry: Identifiable {
     /// Its glass object, from the same family as the spaces'.
     let art: String
     let tagline: String
-    /// What it does, for the gallery before it's installed.
-    let about: String
-    /// What it needs and what it downloads.
-    let facts: [String]
+    /// What it needs, before it's switched on.
+    let needs: String
 
     var feature: Feature { Feature.of(id) }
 
     /// The gallery and the sidebar, in order.
     static let catalog: [ExtensionEntry] = [
-        ExtensionEntry(id: .dictation, page: .dictation, art: "dictation", tagline: "Speak, and it's typed. On this Mac",
-                       about: "Hold a shortcut, speak, and your words are typed into whatever app you're in. Speech is recognised on this Mac, on the Neural Engine or the GPU, with a live preview while you talk.",
-                       facts: ["Microphone and Accessibility", "Downloads a model, 0.35 to 2 GB"]),
-        ExtensionEntry(id: .menubar, page: .menuBarManager, art: "menubar", tagline: "A tidy menu bar, like Bartender",
-                       about: "Hide the menu bar icons you rarely need behind a chevron, open them from a bar underneath, and drag them into the order you want. An optional Island under the notch holds favourites and live stats.",
-                       facts: MenuBarManagerPage.facts),
-        ExtensionEntry(id: .widgets, page: .widgets, art: "widgets", tagline: "Your Mac's vitals in the menu bar",
-                       about: "CPU, GPU, memory, network, disk, battery, temperature and fans as live values, bars, charts or rings next to the clock, with a panel of details a click away.",
-                       facts: ["No permissions"]),
-        ExtensionEntry(id: .commandbar, page: .commandBar, art: "command-bar", tagline: "Launch anything from anywhere",
-                       about: "One shortcut from anywhere opens a bar that launches apps, finds files, runs actions and calculates, with extensions for the tools you use, and answers questions about this Mac on it.",
-                       facts: ["System Events and Finder for some actions"]),
+        ExtensionEntry(id: .dictation, page: .dictation, art: "dictation", tagline: "Speak, and it’s typed",
+                       needs: "Needs the microphone and Accessibility, and a model to download"),
+        ExtensionEntry(id: .commandbar, page: .commandBar, art: "command-bar", tagline: "Find anything, fast",
+                       needs: "Asks to control System Events and Finder for a few actions"),
+        ExtensionEntry(id: .menubar, page: .menuBarManager, art: "menubar", tagline: "Only the icons you want",
+                       needs: "Needs Accessibility to move icons"),
+        ExtensionEntry(id: .widgets, page: .widgets, art: "widgets", tagline: "Your Mac at a glance",
+                       needs: "Needs nothing"),
     ]
 
     static func of(_ id: ExtensionState.ID) -> ExtensionEntry { catalog.first { $0.id == id }! }
@@ -331,59 +322,51 @@ final class ExtensionStates {
     func isOn(_ id: ExtensionState.ID) -> Bool { on[id] ?? id.defaultOn }
 }
 
-/// The top of an extension's page: its glass object, name and line,
-/// whether it's installed, and Install or Turn off. Until it's installed
-/// the page says what it does; after, the page's own settings follow.
+/// An extension's page: off, it shows itself at work with one button to turn
+/// it on; on, its settings.
 struct ExtensionHeader<Content: View>: View {
     @Environment(\.palette) private var palette
     let entry: ExtensionEntry
+    /// The hero's sentence once it's on, when it can say more than the tagline.
+    let title: String?
+    /// The one thing to do from its page once it's on.
+    let action: (label: String, run: () -> Void)?
     @ViewBuilder var content: Content
     @State private var enabler = ExtensionEnabler()
     private var states = ExtensionStates.shared
 
-    init(_ id: ExtensionState.ID, @ViewBuilder content: () -> Content) {
+    init(_ id: ExtensionState.ID, title: String? = nil, action: (label: String, run: () -> Void)? = nil,
+         @ViewBuilder content: () -> Content) {
         entry = ExtensionEntry.of(id)
+        self.title = title
+        self.action = action
         self.content = content()
     }
 
     var body: some View {
-        let installed = states.isOn(entry.id)
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.xxl) {
-                HStack(spacing: Space.xl) {
-                    HeroArt(entry.art, size: 72)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.feature.label).font(.title(.xl)).foregroundStyle(palette.ink.color)
-                        Text(entry.tagline).font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                        Text(installed ? "Installed" : "Not installed").font(.ui(.xs))
-                            .foregroundStyle((installed ? palette.ok : palette.ink3).color)
+        let on = states.isOn(entry.id)
+        PageScaffold(maxWidth: 820) {
+            PageHero(on ? title ?? entry.tagline : entry.tagline, detail: on ? nil : entry.needs, art: entry.art) {
+                if on {
+                    if let action { Button(action.label, action: action.run).buttonStyle(.primary) }
+                    IconMenu("ellipsis", help: "More") {
+                        // Its settings are kept for next time.
+                        Button("Turn Off \(entry.feature.label)") { entry.feature.set(false) }
                     }
-                    Spacer(minLength: Space.md)
-                    if installed {
-                        // Its settings are kept for when it's installed again.
-                        Button("Turn Off") { entry.feature.set(false) }.buttonStyle(.quiet)
-                    } else {
-                        Button("Install") { enabler.enable(entry.feature) }.buttonStyle(.primary)
-                    }
-                }
-                if installed {
-                    content.transition(.opacity)
                 } else {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        Text(entry.about).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineSpacing(3)
-                            .frame(maxWidth: 560, alignment: .leading)
-                        Text(entry.facts.joined(separator: " · ")).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    }
+                    Button("Turn On \(entry.feature.label)") { enabler.enable(entry.feature) }.buttonStyle(.primary)
                 }
             }
-            .padding(.horizontal, Space.page + 4)
-            .padding(.top, Space.xxl)
-            .padding(.bottom, Space.page * 2)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .animation(Motion.base, value: installed)
+        } content: {
+            if on {
+                content.transition(.opacity)
+            } else {
+                ExtensionPreview(id: entry.id, playing: true, height: 216)
+                    .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: Radius.lg, style: .continuous).strokeBorder(palette.edge) }
+            }
         }
-        .scrollContentBackground(.hidden)
+        .animation(Motion.base, value: on)
         .sheet(item: $enabler.asking) { _ in EnableSheet(enabler: enabler) }
     }
 }

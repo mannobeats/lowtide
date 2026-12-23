@@ -15,7 +15,7 @@ public struct HUDSpring: Sendable, Equatable {
 
         /// Geometry: width, scale, the filament's span. A little bounce.
         public static let morph = Spec(bounce: 0.15, duration: 0.34)
-        /// Opacity, blur and colour: the same time, no bounce.
+        /// Opacity, blur and color: the same time, no bounce.
         public static let fade = Spec(bounce: 0, duration: 0.3)
         /// Reduce Motion: every change is this crossfade.
         public static let reduced = Spec(bounce: 0, duration: 0.16)
@@ -176,8 +176,8 @@ public struct Filament: Sendable {
                 y += modes[i].x * shape
                 q += modes[i].v * 0.025 * shape
             }
-            main[j] = room * tanh(y * taper * 1.6)
-            depth[j] = room * tanh(q * taper * 1.6)
+            main[j] = room * tanh(y * taper * 2)
+            depth[j] = room * tanh(q * taper * 1.8)
         }
         return (main, depth)
     }

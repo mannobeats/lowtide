@@ -32,23 +32,24 @@ struct Segmented<Value: Hashable>: View {
                     }
                     .font(.ui(.xs, on ? .medium : .regular))
                     .foregroundStyle((on ? palette.ink : palette.ink3).color)
-                    .padding(.horizontal, 10)
-                    .frame(height: 22)
+                    .padding(.horizontal, 12)
+                    .frame(height: 24)
                     .background {
                         if on {
-                            RoundedRectangle(cornerRadius: Radius.sm)
-                                .fill(palette.overlay.color)
-                                .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(palette.line.color))
+                            Capsule()
+                                .fill((palette.dark ? palette.ink.opacity(0.13) : palette.overlay).color)
+                                .overlay(Capsule().strokeBorder(palette.edge))
+                                .shadow(color: .black.opacity(palette.dark ? 0.25 : 0.08), radius: 3, y: 1)
                                 .matchedGeometryEffect(id: "thumb", in: thumb)
                         }
                     }
-                    .contentShape(.rect)
+                    .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
         .padding(2)
-        .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
+        .background(palette.fill.color, in: .capsule)
     }
 }

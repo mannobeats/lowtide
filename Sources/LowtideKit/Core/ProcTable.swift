@@ -63,10 +63,13 @@ public enum ProcTable {
     /// process was started with (only this user's processes).
     public static func launch(_ pid: Int32) -> (args: [String], env: [String])? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 256 * 1024
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size >= 4 else { return nil }
-        return parseProcargs(Array(buffer.prefix(size)))
+        let limit = 256 * 1024
+        // Not filled with zeros first: this runs for every new process.
+        let buffer = [UInt8](unsafeUninitializedCapacity: limit) { bytes, count in
+            var size = limit
+            count = sysctl(&mib, 3, bytes.baseAddress, &size, nil, 0) == 0 ? size : 0
+        }
+        return parseProcargs(buffer)
     }
 
     public static func arguments(_ pid: Int32) -> [String]? { launch(pid)?.args }

@@ -25,8 +25,7 @@ public enum MenuBarPointer {
     }
 
     /// The pointer is in a menu bar.
-    public static func inMenuBar() -> Bool {
-        let at = cursor()
+    public static func inMenuBar(_ at: CGPoint = cursor()) -> Bool {
         guard let display = display(at: at) else { return false }
         return at.y - CGDisplayBounds(display).origin.y < menuBar
     }
@@ -78,6 +77,14 @@ public enum MenuBarPointer {
         list.contains { $0.pid == Int(pid) && $0.layer > 0 && !(23...statusLevel).contains($0.layer) }
     }
 
+    /// The frontmost window at a point is a menu, a popover or another panel
+    /// above the normal ones. Windows over the whole screen don't count:
+    /// Notification Center and the Dock always keep a clear one there.
+    public static func onPopup(_ point: CGPoint, _ list: [Window] = windows(), screen: CGRect? = nil) -> Bool {
+        let screen = screen ?? display(at: point).map(CGDisplayBounds) ?? .null
+        return (list.first { $0.bounds.contains(point) && !$0.bounds.contains(screen) }?.layer ?? 0) > 0
+    }
+
     /// Left edges of the menu bar's icons on screen right of `x`, nearest first.
     public static func statusEdges(rightOf x: Double, _ list: [Window] = windows()) -> [Double] {
         list.filter { $0.layer == statusLevel && $0.bounds.minX >= x && $0.bounds.minY < menuBar }
@@ -110,7 +117,7 @@ public enum MenuBarPointer {
         guard CGPreflightPostEventAccess() else { return false }
         let at = cursor()
         await body()
-        await pause(60)
+        await pause(30)
         restore(at)
         return true
     }
@@ -143,6 +150,54 @@ public enum MenuBarPointer {
             post(.leftMouseDown, at)
             await pause(30)
             post(.leftMouseUp, at)
+        }
+    }
+
+    /// No button is down: a drag of ours never lands in the middle of one of
+    /// the person's.
+    public static var free: Bool {
+        !CGEventSource.buttonState(.combinedSessionState, button: .left) && !CGEventSource.buttonState(.combinedSessionState, button: .right)
+    }
+
+    /// Waits until the pointer has rested and nothing was typed for a moment
+    /// (at most `limit`): the time for a move nobody asked for just now. By
+    /// where the pointer is: some apps post mouse-moved events without end.
+    public static func rest(atMost limit: Duration) async {
+        let end = ContinuousClock.now + limit
+        var at = cursor(), still = 0
+        while ContinuousClock.now < end, !Task.isCancelled {
+            await pause(100)
+            let now = cursor()
+            let typed = [CGEventType.keyDown, .leftMouseDown, .scrollWheel].contains {
+                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 0.6
+            }
+            still = free && !typed && now == at ? still + 1 : 0
+            at = now
+            if still >= 6 { return }
+        }
+    }
+
+    /// A ⌘-drag over in a twentieth of a second: down, there, up (macOS 27.3
+    /// took 10 of 10; more steps on the way made it miss).
+    @discardableResult
+    public static func flick(from: CGPoint, toX: Double) async -> Bool {
+        for _ in 0..<40 where !free { await pause(50) }
+        guard free else { return true }
+        return await keepingPointer {
+            let source = CGEventSource(stateID: .hidSystemState)
+            func post(_ type: CGEventType, _ x: Double) {
+                let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: from.y),
+                                    mouseButton: .left)
+                event?.flags = .maskCommand
+                event?.post(tap: .cgSessionEventTap)
+            }
+            post(.leftMouseDown, from.x)
+            await pause(12)
+            post(.leftMouseDragged, toX)
+            await pause(16)
+            post(.leftMouseDragged, toX)
+            await pause(20)
+            post(.leftMouseUp, toX)
         }
     }
 

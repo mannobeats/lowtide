@@ -26,10 +26,13 @@ public enum ThreatScore {
         public var remotePorts: [UInt16]
         /// Each server it reconnects to, with when it opened each connection.
         public var opens: [(host: String, times: [Millis])]
+        /// How far off those times can be (0: exact).
+        public var slack: Millis
         public var home: String
 
         public init(signature: Signature, path: String?, listens: [UInt16], bytesOut: Int64, bytesIn: Int64,
-                    hosts: Int, remotePorts: [UInt16], opens: [(host: String, times: [Millis])], home: String) {
+                    hosts: Int, remotePorts: [UInt16], opens: [(host: String, times: [Millis])],
+                    slack: Millis = 0, home: String) {
             self.signature = signature
             self.path = path
             self.listens = listens
@@ -38,6 +41,7 @@ public enum ThreatScore {
             self.hosts = hosts
             self.remotePorts = remotePorts
             self.opens = opens
+            self.slack = slack
             self.home = home
         }
     }
@@ -67,7 +71,8 @@ public enum ThreatScore {
             return (min(100, reasons.reduce(0) { $0 + $1.points }), reasons)
         }
 
-        if let beacon = input.opens.lazy.compactMap({ open in beaconInterval(open.times).map { (open.host, $0) } }).first {
+        // Polling a server on this Mac is not calling home.
+        if let beacon = input.opens.lazy.filter({ !Localhost.isLoopback($0.host) }).compactMap({ open in beaconInterval(open.times, slack: input.slack).map { (open.host, $0) } }).first {
             add(20, "Calls home on a timer: \(beacon.0) every ~\(beacon.1)s")
         }
         let odd = Array(Set(input.remotePorts.filter { !commonPorts.contains($0) && $0 < 49152 })).sorted()
@@ -88,11 +93,14 @@ public enum ThreatScore {
 
     /// Opens that arrive on a clock: a steady interval (low spread) of at
     /// least a few seconds, as malware check-ins do. Returns seconds.
-    public static func beaconInterval(_ opens: [Millis]) -> Int? {
+    /// `slack` is how far off the times can be: looking every ten seconds
+    /// makes anything busy look like a ten-second clock, so only a rhythm
+    /// well above it counts.
+    public static func beaconInterval(_ opens: [Millis], slack: Millis = 0) -> Int? {
         guard opens.count >= 6 else { return nil }
         let gaps = zip(opens.dropFirst(), opens).map { Double($0 - $1) }
         let mean = gaps.reduce(0, +) / Double(gaps.count)
-        guard mean >= 4_000 else { return nil }
+        guard mean >= max(4_000, Double(slack) * 3) else { return nil }
         let variance = gaps.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(gaps.count)
         return sqrt(variance) / mean < 0.15 ? Int((mean / 1000).rounded()) : nil
     }

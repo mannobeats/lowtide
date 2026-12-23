@@ -88,11 +88,28 @@ import Testing
         #expect(MenuBarPointer.statusEdges(rightOf: 900, list) == [1000])
     }
 
+    @Test func aClearWindowOverTheScreenIsNoPopup() {
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982), at = CGPoint(x: 700, y: 500)
+        let clear = MenuBarPointer.Window(id: 1, pid: 1, layer: 23, bounds: screen)
+        let page = MenuBarPointer.Window(id: 2, pid: 2, layer: 0, bounds: CGRect(x: 100, y: 100, width: 900, height: 700))
+        let menu = MenuBarPointer.Window(id: 3, pid: 3, layer: 101, bounds: CGRect(x: 600, y: 30, width: 200, height: 600))
+        #expect(!MenuBarPointer.onPopup(at, [clear, page], screen: screen))
+        #expect(MenuBarPointer.onPopup(at, [clear, menu, page], screen: screen))
+    }
+
+    @Test func loadSurvivesCountersStartingOver() {
+        #expect(IslandSampler.load(from: [100, 100, 100, 0], to: [150, 125, 125, 0]) == 0.75)
+        #expect(IslandSampler.load(from: [.max - 9, 100, 100, 0], to: [40, 125, 125, 0]) == 0.75)
+        #expect(IslandSampler.load(from: [1, 2, 3, 4], to: [1, 2, 3, 4]) == nil)
+    }
+
     @Test func samplesStats() async throws {
         var sampler = IslandSampler()
-        _ = sampler.sample()
-        try await Task.sleep(for: .milliseconds(300))
-        let stats = sampler.sample()
+        var stats = sampler.sample()
+        for _ in 0..<20 where stats.cpu == nil {
+            try await Task.sleep(for: .milliseconds(150))
+            stats = sampler.sample()
+        }
         #expect(stats.cpu.map { (0...1).contains($0) } ?? false)
         #expect(stats.memory.map { $0 > 0 && $0 <= 1 } ?? false)
         #expect(stats.rateIn >= 0 && stats.rateOut >= 0)
@@ -229,13 +246,17 @@ enum Recorded27 {
         let whole = MenuBarLayout.reconcile(Recorded27.open, divider: Recorded27.divider, remembered: [], running: Recorded27.running)
         // The person ⌘-dragged Tailscale left of the divider and CopyCaddy
         // right of Wi‑Fi in the menu bar: that's where they are now.
-        var bar = Recorded27.closed
-        bar.removeAll { $0.bundleId == "io.tailscale.ipn.macsys" }
+        var bar = Recorded27.open
+        if let at = bar.firstIndex(where: { $0.bundleId == "io.tailscale.ipn.macsys" }) { bar[at].x = 760 }
         if let at = bar.firstIndex(where: { $0.bundleId == "com.copycaddy.app" }) { bar[at].x = 1630 }
         let after = MenuBarLayout.reconcile(bar, divider: Recorded27.divider, remembered: whole, running: Recorded27.running)
         #expect(after.first { $0.name == "Tailscale" }?.section == .hidden)
         let shown = after.filter { $0.section == .shown }.map(\.name)
         #expect(shown.firstIndex(of: "CopyCaddy")! > shown.firstIndex(of: "Wi‑Fi")!)
+        // An app too busy to answer keeps its icon's place.
+        let busy = MenuBarLayout.reconcile(Recorded27.closed.filter { $0.bundleId != "com.copycaddy.app" }, divider: Recorded27.divider,
+                                           remembered: whole, running: Recorded27.running)
+        #expect(busy.first { $0.name == "CopyCaddy" }?.section == .shown)
     }
 
     @Test func withoutTheDividerTheOverflowIsTheHiddenSection() {
@@ -254,66 +275,90 @@ enum Recorded27 {
     }
 }
 
-/// The markers' widths against what macOS 27.2 did with test status items on
-/// a 14" MacBook Pro (notch 918 to 1138, Zeeli's icon first shown at 1486,
-/// the open overflow holding icons from 131 to 891), measured 21 Nov 2026:
-/// a divider 150 wide was drawn (a gap), 400 went into the overflow with
-/// everything left of it and « sat at 1462, beside the first shown icon;
-/// 700 left the leftmost hidden icons out of the open overflow; 1 000 was
-/// dropped. An always-hidden marker of 600 or 760 kept the icons left of it
-/// out of the open overflow; 880 and wider was dropped.
-@Suite struct MenuBarFitTests {
-    let room = MenuBarFit.Room(areaLeft: 1138, overflowLeft: 131, overflowRight: 891)
-    /// Eight hidden icons, as on that Mac.
-    let hidden = MenuBarFit.hiddenWidth([34, 22, 24, 40, 24, 24, 24, 24])
+/// The chains against what macOS 27.3 did with test status items (Dec 2026).
+@Suite struct MenuBarChainTests {
+    static let divider = MenuBarChain.names("divider", count: 3).map { MenuBarLayout.markerKey($0, owner: Recorded27.owner) }
 
-    @Test func goesIntoTheOverflowSoThereIsNoGap() {
-        let plan = MenuBarFit.plan(firstShown: 1486, room: room, hidden: hidden)
-        #expect(plan.mode == .overflow)
-        // Just past the room (1486 - 1138 = 348): drawn at 150, overflowed at 400.
-        #expect(plan.width > 348 && plan.width < 400)
-        #expect(hidden + plan.width <= room.capacity)
+    static func bar(_ keys: [String]) -> [MenuBarItem] {
+        keys.enumerated().map { MenuBarItem(key: $1, identifier: $1.contains("#") ? String($1.split(separator: "#")[1]) : "",
+                                            x: Double($0) * 30, width: 24) }
     }
 
-    @Test func staysInTheMenuBarWhenTheHiddenIconsWouldNotFitInTheOverflow() {
-        let many = MenuBarFit.hiddenWidth(Array(repeating: 30, count: 16))
-        let plan = MenuBarFit.plan(firstShown: 1486, room: room, hidden: many)
-        #expect(plan.mode == .bar)
-        // The room beside «: 1486 - 6 - (1138 + 18 + 12).
-        #expect(plan.width == 312)
-        // No room beside « at all: a thin line.
-        let crowd = MenuBarFit.hiddenWidth(Array(repeating: 30, count: 25))
-        #expect(MenuBarFit.plan(firstShown: 1140, room: room, hidden: crowd) == (MenuBarFit.line, .bar))
+    @Test func coversEveryScreenWithPiecesMacOSKeeps() {
+        for screens in [[3440.0], [1512], [1512, 3440], [1280, 5120], [1800, 1800]] {
+            let plan = MenuBarChain.plan(screens: screens)
+            // Half a screen or wider is dropped, and then hides nothing.
+            #expect(plan.width < screens.min()! * 0.48)
+            #expect(Double(plan.pieces) * plan.width >= screens.max()!)
+        }
+        #expect(MenuBarChain.plan(screens: [3440]) == MenuBarChain.Plan(pieces: 3, width: 1582))
+        #expect(MenuBarChain.plan(screens: []).pieces == 3)
     }
 
-    @Test func correctsItselfFromWhatTheMenuBarDid() {
-        // Still drawn in the bar: grows by the room it still had.
-        let grown = MenuBarFit.next(width: 300, mode: .overflow, drawn: true, dividerX: 1180, room: room)
-        #expect(grown == 300 + 1180 - 1138 + MenuBarFit.margin)
-        // Gone from the closed bar: in the overflow, done.
-        #expect(MenuBarFit.next(width: 360, mode: .overflow, drawn: false, dividerX: nil, room: room) == nil)
-        // Never past the open overflow's room, where macOS drops it.
-        #expect(MenuBarFit.next(width: 750, mode: .overflow, drawn: true, dividerX: 1300, room: room) == nil)
-        // In the bar it must be drawn: narrows until it is.
-        #expect(MenuBarFit.next(width: 312, mode: .bar, drawn: false, dividerX: nil, room: room) == 312 - 2 * MenuBarFit.margin)
-        #expect(MenuBarFit.next(width: 312, mode: .bar, drawn: true, dividerX: 1170, room: room) == nil)
-        #expect(MenuBarFit.next(width: MenuBarFit.line, mode: .bar, drawn: false, dividerX: nil, room: room) == nil)
+    @Test func knowsWhenAnIconSitsBetweenThePieces() {
+        let d = Self.divider
+        #expect(MenuBarChain.together(Self.bar(["a", d[2], d[1], d[0], "b"]), d))
+        #expect(!MenuBarChain.together(Self.bar(["a", d[2], "x", d[1], d[0], "b"]), d))
+        #expect(!MenuBarChain.together(Self.bar([d[2], "a", d[1], d[0], "b"]), d))
+        #expect(!MenuBarChain.together(Self.bar(["a", d[1], d[2], d[0], "b"]), d))
+        // A pill that shows up between them isn't an icon.
+        #expect(MenuBarChain.together(Self.bar(["a", d[2], "o#av-module-pill-1B", d[1], d[0]]), d))
     }
 
-    @Test func theAlwaysHiddenMarkerFillsTheOpenOverflowButIsKept() {
-        let width = MenuBarFit.alwaysWidth(room)
-        #expect(width >= 600 && width <= 760)
-        #expect(MenuBarFit.alwaysWidth(MenuBarFit.Room(areaLeft: 0, overflowLeft: 500, overflowRight: 400)) == MenuBarFit.line)
+    @Test func putsTheDividerBackBetweenTheIconsItWasBetween() {
+        let icons = Self.bar(["h1", "h2", "s1", "s2"])
+        #expect(MenuBarChain.boundary(icons, shown: ["s1", "s2"], hidden: ["h1", "h2"]) == "s1")
+        // An icon that came since stays hidden, at the far left or beside them.
+        #expect(MenuBarChain.boundary(Self.bar(["new", "h1", "s1"]), shown: ["s1"], hidden: ["h1"]) == "s1")
+        #expect(MenuBarChain.boundary(Self.bar(["h1", "new", "s1"]), shown: ["s1"], hidden: ["h1"]) == "s1")
+        // A shown one whose app put it at the far left doesn't pull the
+        // divider there.
+        #expect(MenuBarChain.boundary(Self.bar(["s3", "h1", "h2", "s1", "s2"]), shown: ["s1", "s2", "s3"], hidden: ["h1", "h2"]) == "s1")
+        // Nothing was hidden: everything stays shown.
+        #expect(MenuBarChain.boundary(icons, shown: ["h1", "h2", "s1", "s2"], hidden: []) == "h1")
+        // Nothing known: no reason to move it.
+        #expect(MenuBarChain.boundary(icons, shown: [], hidden: []) == nil)
+        // Never past Control Center.
+        let end = Self.bar(["h1", "h2"]) + [MenuBarItem(key: "cc", identifier: "com.apple.menuextra.controlcenter", x: 90, width: 26)]
+        #expect(MenuBarChain.boundary(end, shown: ["cc"], hidden: ["h1", "h2"]) == "cc")
     }
 
-    @Test func findsTheFirstShownIconBesideTheDividerOrTheOverflowButton() {
-        // The divider in the overflow: right of «, past the camera indicator.
-        let bar = Recorded27.closed.filter { $0.key != Recorded27.divider }
-        let mic = Recorded27.system("com.apple.menuextra.audiovideo", "Audio and Video Controls", x: 1190, width: 16)
-        let first = MenuBarFit.firstShown(bar + [mic], divider: Recorded27.divider)
-        #expect(first?.name == "UnifyRoom")
-        // The divider drawn: right of it.
-        #expect(MenuBarFit.firstShown(Recorded27.closed, divider: Recorded27.divider)?.name == "CopyCaddy")
+    private func entries(_ list: [(String, MenuBarSection)]) -> [MenuBarEntry] {
+        list.enumerated().map { MenuBarEntry(item: MenuBarItem(key: $1.0, app: $1.0, x: Double($0) * 30, width: 24), section: $1.1, fixed: false) }
+    }
+
+    @Test func returnsAShownIconItsAppPutAtTheFarLeft() {
+        let was = entries([("h", .hidden), ("a", .shown), ("b", .shown), ("c", .shown)])
+        let now = entries([("b", .hidden), ("h", .hidden), ("a", .shown), ("c", .shown)])
+        let strays = MenuBarChain.strays(now, was: was)
+        #expect(strays.map(\.key) == ["b"] && strays.first?.before == "c")
+        #expect(MenuBarChain.strays(was, was: was).isEmpty)
+    }
+
+    @Test func remembersWhereAClosedAppsIconGoes() {
+        let was = entries([("h", .hidden), ("a", .shown), ("b", .shown), ("c", .shown)])
+        let fresh = entries([("h", .hidden), ("c", .shown)])
+        #expect(MenuBarChain.keeping([was[1], was[2]], in: fresh, order: was).map(\.key) == ["h", "a", "b", "c"])
+        #expect(MenuBarChain.keeping([was[3]], in: entries([("h", .hidden)]), order: was).map(\.key) == ["c", "h"])
+    }
+
+    @Test func pillsAreNeverListed() {
+        for id in ["av-module-pill-815B1E74", "live-activity-pill-1"] {
+            #expect(!MenuBarLayout.listed(MenuBarItem(key: "x#\(id)", identifier: id, x: 0, width: 46)))
+        }
+    }
+
+    @Test func aWholeReadForgetsIconsThatAreGone() {
+        let whole = MenuBarLayout.reconcile(Recorded27.open, divider: Recorded27.divider, remembered: [], running: Recorded27.running)
+        // Everything on screen without « (it all fits): Dropover turned its
+        // icon off, though it still runs.
+        let now = Recorded27.open.filter { !MenuBarLayout.isSystemOverflow($0) && $0.app != "Dropover" }
+        let all = MenuBarLayout.reconcile(now, divider: Recorded27.divider, remembered: whole, running: Recorded27.running, seen: .all)
+        #expect(!all.contains { $0.name == "Dropover" })
+        // The hidden ones on screen, the always-hidden ones not: those stay.
+        let vaulted = whole.map { entry -> MenuBarEntry in var entry = entry; if entry.name == "Dropover" { entry.section = .always }; return entry }
+        let hidden = MenuBarLayout.reconcile(now, divider: Recorded27.divider, remembered: vaulted, running: Recorded27.running, seen: .hidden)
+        #expect(hidden.first { $0.name == "Dropover" }?.section == .always)
     }
 }
 
@@ -416,7 +461,7 @@ enum Recorded27 {
 
     private func io(_ bar: Bar, posts: Bool = true) -> MenuBarMoveIO {
         MenuBarMoveIO(read: { _ in await bar.read() },
-                      drag: { item, x in posts ? await bar.drag(item, x) : false },
+                      drag: { item, x, _ in posts ? await bar.drag(item, x) : false },
                       pause: { await bar.pause($0) },
                       verify: { _ in await bar.verify() })
     }
@@ -440,8 +485,8 @@ enum Recorded27 {
         let pauses = await bar.pauses
         // Up to a second of polls after each ignored drag, then the retry waits.
         #expect(pauses.filter { $0 == MenuBarArranger.poll }.count >= 20)
-        // (120 ms pauses are the steady reads before each try.)
-        #expect(pauses.filter { $0 != MenuBarArranger.poll && $0 != .milliseconds(120) } == Array(MenuBarArranger.retries.prefix(2)))
+        // (80 ms pauses are the steady reads before each try.)
+        #expect(pauses.filter { $0 != MenuBarArranger.poll && $0 != .milliseconds(80) } == Array(MenuBarArranger.retries.prefix(2)))
     }
 
     @Test func fixesADropThatLandedOnePastTheAnchor() async throws {

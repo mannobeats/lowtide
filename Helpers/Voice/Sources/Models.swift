@@ -22,6 +22,11 @@ enum ModelID: String, CaseIterable {
         }
     }
 
+    /// Loads in a second or so, so it needn't be in memory before it's
+    /// wanted. The Core ML ones can take minutes the first time after a
+    /// system update.
+    var loadsWhileSpeaking: Bool { self == .qwen06 || self == .qwen17 }
+
     /// FluidAudio keeps each Parakeet build in a folder named after its repo.
     var parakeetFolder: String {
         self == .parakeetUltra ? "parakeet-ultra-coreml" : "parakeet-tdt-0.6b-v3-coreml"
@@ -38,7 +43,7 @@ enum ModelID: String, CaseIterable {
     }
 }
 
-/// Recognises 16 kHz mono speech.
+/// Recognizes 16 kHz mono speech.
 protocol Engine: AnyObject {
     /// `context` lists words to expect (names, jargon); `language` is an ISO
     /// code or nil to detect it.
@@ -77,9 +82,15 @@ enum Models {
         try Data().write(to: dir.appendingPathComponent(".complete"))
     }
 
+    /// Once a model is let go of: what it worked in goes too.
+    static func freeMemory(after id: ModelID) async {
+        if id.loadsWhileSpeaking { await QwenEngine.freeMemory() }
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
     static func load(_ id: ModelID, from root: URL) async throws -> Engine {
         guard installed(id, in: root) else {
-            throw VoiceError("Download the model in Extensions → Dictation first.")
+            throw VoiceError("Download the model first")
         }
         let dir = folder(id, in: root)
         if let version = id.parakeet {
@@ -211,16 +222,30 @@ final class QwenEngine: Engine {
 
     static func load(_ dir: URL) async throws -> QwenEngine {
         // MLX aborts the process when its GPU shaders are missing; say so instead.
-        let shaders = [Bundle.main.resourceURL, Bundle.main.bundleURL].compactMap {
-            $0?.appendingPathComponent("mlx-swift_Cmlx.bundle")
+        let shaders = [Bundle.main.resourceURL, Bundle.main.bundleURL].compactMap { $0 }.flatMap { folder in
+            ["Contents/Resources/", ""].map {
+                folder.appendingPathComponent("mlx-swift_Cmlx.bundle/\($0)default.metallib")
+            }
         }
         guard shaders.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-            throw VoiceError("This build can't run Qwen: its GPU shaders are missing.")
+            throw VoiceError("This build can't run Qwen")
         }
         let model = try await MLXGate.shared.run { try await Qwen3ASRModel.fromModelDirectory(dir) }
         let engine = QwenEngine(model: model)
         _ = try? await engine.transcribe([Float](repeating: 0, count: 16_000), language: "en", context: "")
         return engine
+    }
+
+    /// Hands back the buffers MLX keeps for reuse.
+    static func freeMemory() async {
+        await MLXGate.shared.run {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    MLX.Memory.clearCache()
+                    continuation.resume()
+                }
+            }
+        }
     }
 
     func transcribe(_ samples: [Float], language: String?, context: String) async throws -> String {

@@ -60,9 +60,9 @@ public enum DictationMode: String, Codable, CaseIterable, Sendable {
 
     public var hint: String {
         switch self {
-        case .auto: "Hold while you speak, or tap to start and tap again to stop"
-        case .hold: "Listens while you hold the shortcut"
-        case .toggle: "Tap to start, tap again to stop"
+        case .auto: "Hold to talk, or tap to start and stop"
+        case .hold: "Hold to talk"
+        case .toggle: "Tap to start, tap to stop"
         }
     }
 }
@@ -101,7 +101,7 @@ public struct VoicePrefs: Codable, Equatable, Sendable {
     /// Days history is kept; 0 keeps it until cleared.
     public var keepDays = 30
     /// The microphone stays open between takes, so the first word isn't lost.
-    public var keepReady = true
+    public var keepReady = false
     /// ISO code, or "auto".
     public var language = "auto"
     /// A device uid, or nil for the system's input.
@@ -220,9 +220,9 @@ public enum VoiceAction: String, Codable, Sendable, CaseIterable {
         switch self {
         case .allowAccessibility: "Allow Accessibility"
         case .allowMicrophone: "Allow Microphone"
-        case .downloadModel: "Download a model"
-        case .openSettings: "Open Settings"
-        case .pasteLast: "Paste last"
+        case .downloadModel: "Choose a Model"
+        case .openSettings: "Settings"
+        case .pasteLast: "Paste"
         }
     }
 }
@@ -335,7 +335,7 @@ public enum ModelState: String, Sendable {
 
     public var title: String? {
         switch self {
-        case .asleep: "Resting; wakes as you speak"
+        case .asleep: "Ready"
         case .error: "Couldn't load"
         case .loading: "Loading…"
         case .missing: "Not downloaded"
@@ -358,6 +358,8 @@ public enum HelperMessage: Equatable, Sendable {
     case access(shortcut: Bool?, polish: Bool?, fnUsage: Int??)
     case shortcut(VoiceShortcut, label: String)
     case devices([VoiceDevice])
+    /// The microphone that opened; `standsIn` when it isn't the picked one.
+    case microphone(String, standsIn: Bool)
 
     /// Parses one line; nil for anything that isn't a message we know.
     public static func parse(_ line: String) -> HelperMessage? {
@@ -400,6 +402,8 @@ public enum HelperMessage: Equatable, Sendable {
                 VoiceDevice(uid: $0["uid"] as? String ?? "", name: $0["name"] as? String ?? "",
                             isDefault: ($0["isDefault"] as? NSNumber)?.boolValue ?? false)
             })
+        case "mic":
+            return .microphone(str("name"), standsIn: bool("fallback") ?? false)
         default:
             return nil
         }

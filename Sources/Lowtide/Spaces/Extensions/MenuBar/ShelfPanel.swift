@@ -2,8 +2,7 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// The bar under the chevron, like Bartender's (macOS 26), or under macOS's
-/// own « (27, from Show Hidden): a strip of the hidden icons, always-hidden
+/// The bar under the chevron: a strip of the hidden icons, always-hidden
 /// ones included, just below the menu bar; clicking one opens its menu,
 /// dragging one up shows it in the menu bar, along the bar reorders.
 /// A non-activating panel, so the app you were in stays active; it goes
@@ -107,9 +106,8 @@ final class ShelfPanel: NSObject, NSWindowDelegate {
         place(width: width)
     }
 
-    /// Right-aligned under the chevron (macOS 26) or « (27), kept on its
-    /// screen. Before « was seen, under the right end of the menu bar's
-    /// left half, where « sits.
+    /// Right-aligned under the chevron, kept on its screen. Before it was seen, under the right end of the menu bar's
+    /// left half.
     private func place(width: CGFloat) {
         guard let panel else { return }
         let manager = MenuBarManager.shared
@@ -166,7 +164,7 @@ struct ShelfView: View {
                 Button("Allow") { Permission.accessibility.request() }
                     .buttonStyle(ShelfButtonStyle(filled: true))
             } else if model.error != nil || hidden.isEmpty {
-                Text(model.error ?? (manager.loaded ? "Nothing hidden. Drag icons here in Extensions." : "Reading the menu bar…"))
+                Text(model.error ?? (manager.loaded ? "Nothing hidden" : "Reading the menu bar…"))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: 384, alignment: .leading)

@@ -29,6 +29,10 @@ nonisolated enum Integration {
 
     @MainActor private static func wireProtection() {
         ThreatSources.network = { networkThreats(NetworkModel.shared.overview) }
+        // The moment an app is flagged, so no page says otherwise.
+        follow({ NetworkModel.shared.flaggedApps.map { "\($0.id) \($0.score)" } }) { _ in
+            if SpaceState.isOn(.protection) { Task { await ProtectionModel.shared.reloadNetwork() } }
+        }
         ProtectionHooks.runSources = RunSources(
             terminals: {
                 TerminalSessions.shared.foregrounds().filter { $0.kind == TerminalTab.Kind.local.rawValue }
@@ -116,7 +120,7 @@ nonisolated enum Integration {
             let list = runs.filter { $0.ecosystem != nil }
             installs.withLock { $0 = list }
         }
-        NightShift.installs.withLock { $0 = installLines }
+        NightShift.installs.withLock { $0.lines = installLines }
     }
 
     @Sendable static func installLines(_ from: Millis, _ to: Millis) -> [Briefing.InstallLine] {
@@ -296,7 +300,7 @@ extension Integration {
                 return refused && noCapture && trashed == nil
             },
             SelfTest.Step("the overnight report lists protection's installs") {
-                guard let lines = NightShift.installs.withLock({ $0 }) else { return false }
+                guard let lines = NightShift.installs.withLock({ $0.lines }) else { return false }
                 return lines(0, .now).count == RunsStore.shared.installs.count
             },
             SelfTest.Step("the fleet places servers with the geo database") { fleetPlace("8.8.8.8")?.country == "US" },

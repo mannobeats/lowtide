@@ -2,74 +2,50 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// The command bar's shortcut: a recorder, and ⌘Space taken from
-/// Spotlight (or given back). On the Command bar page and in onboarding.
-struct ShortcutSetup<Trailing: View>: View {
+/// The command bar's shortcut as settings rows: a recorder, and ⌘Space taken
+/// from Spotlight or given back. On the Command bar page and in setup.
+struct ShortcutRows: View {
     @Environment(\.palette) private var palette
-    @ViewBuilder var trailing: Trailing
-    /// Trailing on a settings row, leading in setup.
-    var alignment: HorizontalAlignment = .trailing
-    private var settings = BarSettings.shared
+    /// With a switch to do without the shortcut (not in setup).
+    var switchable = false
+    @Bindable private var settings = BarSettings.shared
     private var panel = CommandBarPanel.shared
-    @State private var offering = false
     @State private var problem: String?
 
-    init(alignment: HorizontalAlignment = .trailing, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
-        self.alignment = alignment
-        self.trailing = trailing()
-    }
+    init(switchable: Bool = false) { self.switchable = switchable }
 
     private var hotkey: Hotkey { settings.prefs.hotkey }
     private var taken: Bool { hotkey == .commandSpace }
 
     var body: some View {
-        VStack(alignment: alignment, spacing: 6) {
-            HStack(spacing: Space.sm) {
-                ShortcutRecorder(hotkey: hotkey, disabled: panel.changingSpotlight) { choose($0) } onProblem: { problem = $0 }
-                if hotkey != .defaultBar {
-                    Button("Reset") { choose(.defaultBar) }
-                        .buttonStyle(.lowtide(.quiet, size: .small))
-                        .disabled(panel.changingSpotlight)
-                        .help("Back to \(Hotkey.defaultBar.label)")
-                }
-                trailing
+        PrefsRow("Keyboard shortcut", hint: problem ?? panel.hotkeyProblem) {
+            if hotkey != .defaultBar {
+                IconButton("arrow.counterclockwise", help: "Back to \(Hotkey.defaultBar.label)") { choose(.defaultBar) }
+                    .disabled(panel.changingSpotlight)
             }
-            spotlightLine
-            if let status = problem ?? panel.hotkeyProblem {
-                Text(status).font(.ui(.xs)).foregroundStyle(palette.bad.color)
-            } else if let note = panel.spotlightNote {
-                Text(note).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-            }
+            ShortcutRecorder(hotkey: hotkey, disabled: panel.changingSpotlight) { choose($0) } onProblem: { problem = $0 }
+            if switchable { PrefsSwitch("Use the keyboard shortcut", isOn: $settings.prefs.hotkeyEnabled) }
         }
         .task { await panel.readSpotlight() }
-    }
-
-    @ViewBuilder private var spotlightLine: some View {
         if let spotlight = panel.spotlight {
-            HStack(spacing: Space.xs) {
-                if spotlight.enabled, taken || offering {
-                    Text(taken ? "Spotlight also answers ⌘Space" : "Take ⌘Space from Spotlight? You can give it back here.")
-                    action("Replace Spotlight", strong: true) { take() }
-                    if !taken { action("Cancel") { offering = false } }
-                } else if spotlight.enabled {
-                    Text("⌘Space opens Spotlight")
-                    action("Use ⌘Space") { offering = true }
-                } else if taken {
-                    Text("⌘Space opens Lowtide, not Spotlight")
-                    action("Give It Back") { giveBack(.defaultBar) }
+            PrefsRow(taken && !spotlight.enabled ? "⌘Space opens Lowtide" : "Use ⌘Space", hint: panel.spotlightNote ?? line(spotlight.enabled)) {
+                if taken, !spotlight.enabled {
+                    action("Give Back to Spotlight") { giveBack(.defaultBar) }
                 } else {
-                    Text("Spotlight doesn’t use ⌘Space")
-                    action("Use ⌘Space") { take() }
+                    action(spotlight.enabled ? "Replace Spotlight" : "Use It", take)
                 }
             }
-            .font(.ui(.xs))
-            .foregroundStyle(palette.ink3.color)
         }
     }
 
-    private func action(_ title: String, strong: Bool = false, _ run: @escaping () -> Void) -> some View {
+    private func line(_ spotlight: Bool) -> String? {
+        if taken { return spotlight ? "Spotlight still answers it too" : "Spotlight gets it back whenever Lowtide quits" }
+        return spotlight ? "Instead of Spotlight, until you give it back" : "Nothing else uses it"
+    }
+
+    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
         Button(title, action: run)
-            .buttonStyle(.lowtide(strong ? .secondary : .quiet, size: .small))
+            .buttonStyle(.lowtide(.secondary, size: .small))
             .disabled(panel.changingSpotlight)
     }
 
@@ -86,17 +62,14 @@ struct ShortcutSetup<Trailing: View>: View {
     }
 
     private func take() {
+        problem = nil
         Task {
-            do {
-                try await panel.takeSpotlight()
-                offering = false
-            } catch {
-                problem = error.localizedDescription
-            }
+            do { try await panel.takeSpotlight() } catch { problem = error.localizedDescription }
         }
     }
 
     private func giveBack(_ next: Hotkey) {
+        problem = nil
         Task {
             do { try await panel.giveBackSpotlight(next: next) } catch { problem = error.localizedDescription }
         }

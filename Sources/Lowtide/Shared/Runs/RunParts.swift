@@ -102,7 +102,6 @@ struct ExpandRow<Summary: View, Detail: View>: View {
 /// before receipts kept them in full can't be opened.
 struct PathLine: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     @State private var hovering = false
     @State private var preview: URL?
     let path: String
@@ -111,13 +110,14 @@ struct PathLine: View {
     var body: some View {
         let openable = path.hasPrefix("/") || path.hasPrefix("~/")
         HStack(spacing: Space.sm) {
-            // Privacy Mode hides the user name in a full path.
-            Text(label ?? (privacy ? Paths.tilde(path).replacingOccurrences(of: "/Users/", with: "/Users/•••/") : Paths.tilde(path)))
+            // A path names projects and people: Privacy Mode hides all of it.
+            Text(label ?? Paths.tilde(path))
                 .font(.mono(.xxs))
                 .foregroundStyle(palette.ink2.color)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
+                .privacyBlur()
             Spacer(minLength: 0)
             if openable {
                 IconButton("folder", help: "Show in Finder") { FileActions.reveal(path) }
@@ -127,7 +127,7 @@ struct PathLine: View {
         .frame(minHeight: 24)
         .contentShape(.rect)
         .onHover { hovering = $0 }
-        .help(path)
+        .help(path.masked)
         .contextMenu {
             if openable {
                 Button("Show in Finder") { FileActions.reveal(path) }
@@ -159,7 +159,7 @@ struct RunFactRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.md) {
             Text(label).font(.ui(.xs)).foregroundStyle(palette.ink3.color).frame(width: 96, alignment: .leading)
-            Text(value)
+            Text(value.masked)
                 .font(mono ? .mono(.xxs) : .ui(.xs))
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
                 .textSelection(.enabled)

@@ -7,8 +7,9 @@ import Foundation
 public struct MenuBarMoveIO: Sendable {
     /// The items left to right. `quick` may skip processes that had none.
     public var read: @Sendable (_ quick: Bool) async -> [MenuBarItem]
-    /// Drags `item` and lets go at `toX`; false when macOS won't take events.
-    public var drag: @Sendable (_ item: MenuBarItem, _ toX: Double) async -> Bool
+    /// Drags `item` and lets go at `toX`, slower with each `attempt`; false
+    /// when macOS won't take events.
+    public var drag: @Sendable (_ item: MenuBarItem, _ toX: Double, _ attempt: Int) async -> Bool
     public var pause: @Sendable (Duration) async -> Void
     /// Where to let go to land just before `anchor`, coming from the left or
     /// the right.
@@ -19,7 +20,7 @@ public struct MenuBarMoveIO: Sendable {
     public var verify: @Sendable (_ item: MenuBarItem) async -> Bool
 
     public init(read: @escaping @Sendable (Bool) async -> [MenuBarItem],
-                drag: @escaping @Sendable (MenuBarItem, Double) async -> Bool,
+                drag: @escaping @Sendable (MenuBarItem, Double, Int) async -> Bool,
                 pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                 target: @escaping @Sendable (MenuBarItem, Bool) -> Double = MenuBarArranger.edgeTarget,
                 prepare: @escaping @Sendable () async -> Void = {},
@@ -37,10 +38,15 @@ public struct MenuBarMoveIO: Sendable {
     }
 
     /// macOS 27: a real ⌘-drag on screen (every icon is in one window), with
-    /// the overflow open before each try: macOS closes it after a drop.
+    /// the overflow open before each try: macOS closes it after a drop. The
+    /// first two tries take a twentieth of a second; a stubborn icon gets
+    /// one as slow as a person's.
     public static let screen = MenuBarMoveIO(
-        read: { MenuBarAX.items(quick: $0) },
-        drag: { item, toX in await MenuBarPointer.drag(from: CGPoint(x: item.center, y: item.centerY), toX: toX) },
+        read: { MenuBarAX.items($0 ? .quick : .learn) },
+        drag: { item, toX, attempt in
+            let from = CGPoint(x: item.center, y: item.centerY)
+            return attempt < 2 ? await MenuBarPointer.flick(from: from, toX: toX) : await MenuBarPointer.drag(from: from, toX: toX)
+        },
         prepare: { _ = await MenuBarArranger.setOverflow(true) },
         verify: underPointer)
 
@@ -50,8 +56,8 @@ public struct MenuBarMoveIO: Sendable {
     /// lands past icons it crosses, so it's let go past the anchor and brought
     /// back left on the next try.
     public static let windows = MenuBarMoveIO(
-        read: { MenuBarAX.items(quick: $0) },
-        drag: { item, toX in
+        read: { MenuBarAX.items($0 ? .quick : .learn) },
+        drag: { item, toX, _ in
             let from = CGPoint(x: item.center, y: item.centerY)
             if let window = MenuBarPointer.iconWindow(at: item.center) {
                 return await MenuBarPointer.move(window, from: from, toX: toX)
@@ -60,7 +66,6 @@ public struct MenuBarMoveIO: Sendable {
         },
         // Hidden icons sit off screen here: there's nothing to hit-test, and
         // the drag is aimed at the icon's own window anyway.
-
         target: { anchor, leftward in
             let bounds = MenuBarPointer.iconWindow(at: anchor.center).map { ($0.bounds.minX, $0.bounds.width) }
                 ?? (anchor.x, anchor.width)
@@ -77,10 +82,10 @@ public enum MenuBarArranger {
     /// too soon after the last change (Icey retries the same way).
     public static let retries: [Duration] = [.milliseconds(300), .milliseconds(800), .milliseconds(1600)]
     /// How long a drop has to show up in Accessibility, and how often to look.
-    public static let confirmWithin = 10
-    public static let poll: Duration = .milliseconds(100)
+    public static let confirmWithin = 20
+    public static let poll: Duration = .milliseconds(50)
     /// Polls for the icon to be under its own middle before a drag.
-    static let settleTries = 10
+    static let settleTries = 20
 
     static func gone() -> LowtideError { .notFound("That icon") }
 
@@ -97,7 +102,9 @@ public enum MenuBarArranger {
     @discardableResult
     public static func place(_ key: String, before anchor: String, io: MenuBarMoveIO) async throws -> [MenuBarItem] {
         await io.prepare()
-        var items = await steady({ await io.read(false) }, pause: io.pause)
+        // Everyone once, then only those with an icon.
+        _ = await io.read(false)
+        var items = await steady({ await io.read(true) }, pause: io.pause)
         for attempt in 0...retries.count {
             if attempt > 0 {
                 await io.pause(retries[attempt - 1])
@@ -125,7 +132,7 @@ public enum MenuBarArranger {
             guard steady else { continue }
             let item = grab, target = aim
             let toX = io.target(target, item.center > target.center)
-            guard await io.drag(item, toX) else {
+            guard await io.drag(item, toX, attempt) else {
                 throw LowtideError.denied("macOS didn't let Lowtide move the icon. Allow Accessibility, then try again.")
             }
             var last = item.x
@@ -151,7 +158,7 @@ public enum MenuBarArranger {
                               pause: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) async -> [MenuBarItem] {
         var last = await read()
         for _ in 0..<12 {
-            await pause(.milliseconds(120))
+            await pause(.milliseconds(80))
             let now = await read()
             if same(now, last) { return now }
             last = now
@@ -187,7 +194,7 @@ public enum MenuBarArranger {
     /// Opens an icon's menu. On macOS 26 a hidden one is first moved just
     /// right of the chevron, on screen and clear of the notch, and put back
     /// where it was once its menu or popover closes (then `returned` runs),
-    /// the way Bartender and Ice do it. On macOS 27 the caller opens the
+    /// as a hand would do it. On macOS 27 the caller opens the
     /// overflow first (`relocate` nil).
     public static func open(_ key: String, relocateAfter chevron: String?,
                             returned: @escaping @Sendable () -> Void = {}) async throws {

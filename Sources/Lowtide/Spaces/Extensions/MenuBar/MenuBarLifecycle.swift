@@ -28,8 +28,7 @@ enum MenuBarLifecycle {
         let showHidden = [
             AppAction(id: "menubar.show-hidden", title: "Show Hidden Menu Bar Icons",
                       subtitle: !manager.enabled ? "Turn on the menu bar manager first"
-                          : manager.prefs.bar ? (MenuBarManager.overflowing ? "In the bar under «" : "In the bar under the chevron")
-                          : MenuBarManager.overflowing ? "Opens « in the menu bar" : "In the menu bar",
+                          : manager.prefs.bar ? "In the bar below" : "In the menu bar",
                       symbol: "chevron.left", glyph: "menubar", keywords: "bartender ice chevron hidden icons", space: .extensions) {
                 manager.showHidden()
             },

@@ -63,6 +63,9 @@ enum CommandBarLifecycle {
                 model.setQuery("2+2*3")
                 return model.list.rows.first.map { $0.answer && $0.title == "8" } ?? false
             },
+            SelfTest.Step("typing in the command bar fits in a frame") {
+                await BarSpeed.typing() < BarSpeed.limit
+            },
             SelfTest.Step("every command bar symbol exists") {
                 let model = CommandBarModel(host: .window)
                 BarData.shared.facts = MacFacts()
@@ -80,6 +83,43 @@ enum CommandBarLifecycle {
                 await AskTools.run("disk_space", AskArguments()).hasPrefix("Startup disk")
             },
         ]
+    }
+}
+
+/// How long the bar takes to answer one key, on this Mac's own apps and the
+/// whole emoji catalog.
+enum BarSpeed {
+    /// One frame at 120 Hz; code built without optimization gets one at 60.
+    #if DEBUG
+    static let limit = 16.0
+    #else
+    static let limit = 8.0
+    #endif
+
+    /// The slowest median, in milliseconds of this thread's own time: a busy
+    /// Mac doesn't make the bar look slow.
+    static func typing() async -> Double {
+        let data = BarData.shared
+        data.refresh()
+        data.wantEmoji()
+        for _ in 0..<60 where data.apps.isEmpty || data.emoji.isEmpty || data.quick == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        let model = CommandBarModel(host: .window)
+        model.recompute()
+        var slowest = 0.0, report: [String] = []
+        for query in ["", "s", "sa", "saf", "settings", "volume 40", "dark mode", "how much space", "2+2*3", ":fire"] {
+            var times: [Double] = []
+            for _ in 0..<9 {
+                model.setQuery(query + " ")
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                model.setQuery(query)
+                times.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000)
+            }
+            let median = times.sorted()[4]
+            slowest = max(slowest, median)
+            report.append(String(format: "%@ %.2f ms", query.isEmpty ? "(empty)" : query, median))
+        }
+        if ProcessInfo.processInfo.environment["BAR_SPEED"] != nil { print(report.joined(separator: "\n")) }
+        return slowest
     }
 }
 

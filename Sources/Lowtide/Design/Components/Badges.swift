@@ -40,12 +40,12 @@ struct Badge: View {
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
-            Text(text).font(.ui(.xxs, .medium)).lineLimit(1)
+            Text(text.masked).font(.ui(.xxs, .medium)).lineLimit(1)
         }
         .foregroundStyle((tone == .neutral ? palette.ink2 : tone.color(palette)).color)
-        .padding(.horizontal, 7)
-        .frame(height: 18)
-        .background(tone.soft(palette).color, in: .rect(cornerRadius: Radius.sm))
+        .padding(.horizontal, 8)
+        .frame(height: 19)
+        .background(tone.soft(palette).color, in: .capsule)
     }
 }
 

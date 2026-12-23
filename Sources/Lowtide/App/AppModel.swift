@@ -84,7 +84,8 @@ final class AppModel {
     /// Brings the main window forward on a page.
     func show(_ page: Page) {
         open(page)
-        WindowRouter.showMain()
+        // A test copy stays behind whatever its owner is doing.
+        if !Stage.testing { WindowRouter.showMain() }
     }
 }
 

@@ -9,46 +9,35 @@ struct HostsPage: View {
     @Environment(\.palette) private var palette
     private var remote = RemoteStore.shared
     @AppStorage("hosts.view") private var view: Mode = .hosts
+    @State private var filter = ""
     @State private var hostSheet: HostDraft?
     @State private var groupSheet: GroupDraft?
     @State private var watching = false
 
     var description: String? {
         let s = remote.snapshot
-        switch view {
-        case .hosts, .groups:
-            guard !s.hosts.isEmpty || !s.groups.isEmpty else { return nil }
-            return LowtideKitFormat.count(s.hosts.count, "host") + (s.groups.isEmpty ? "" : " in \(LowtideKitFormat.count(s.groups.count, "group"))")
-        case .fleet:
-            return FleetView.summary(remote.fleet)
-        }
+        guard !s.hosts.isEmpty else { return nil }
+        if view == .fleet, let summary = FleetView.summary(remote.fleet) { return summary }
+        let connected = s.hosts.filter(remote.isConnected).count
+        return LowtideKitFormat.count(s.hosts.count, "host") + (connected > 0 ? " · \(connected) connected" : "")
     }
 
     var body: some View {
         VStack(spacing: 0) {
             PageHeader("Hosts", description: description) {
                 Segmented($view, [(.hosts, "All hosts"), (.groups, "Groups"), (.fleet, "Fleet")],
-                          counts: [.fleet: remote.fleet.filter { $0.state == .unreachable || $0.state == .needsKey }.count])
-            } action: {
-                switch view {
-                case .hosts:
-                    Button { hostSheet = HostDraft() } label: { Label("New host", systemImage: "plus") }.buttonStyle(.primary)
-                case .groups:
-                    Button { groupSheet = GroupDraft() } label: { Label("New group", systemImage: "plus") }.buttonStyle(.primary)
-                case .fleet:
-                    Button("Watch hosts…") { watching = true }.buttonStyle(.secondary)
-                }
-            }
+                          counts: [.fleet: remote.fleet.filter(\.troubled).count])
+            } action: { actions }
             Group {
                 if !remote.loaded {
-                    ScanningState(title: "Loading hosts")
+                    DevList { SkeletonRows(count: 5, rowHeight: 56).card() }
                 } else if let error = remote.error {
                     ErrorState(message: error) { Task { await remote.load() } }
                 } else {
                     switch view {
-                    case .hosts: HostList(onNew: { hostSheet = HostDraft() }, onEdit: { hostSheet = HostDraft($0) })
+                    case .hosts: HostList(filter: $filter, onNew: { hostSheet = HostDraft() }, onEdit: { hostSheet = HostDraft($0) })
                     case .groups: GroupList(onNew: { groupSheet = GroupDraft() }, onEdit: { groupSheet = $0 })
-                    case .fleet: FleetView(onWatch: { watching = true })
+                    case .fleet: FleetView(onWatch: { watching = true }, onNew: { hostSheet = HostDraft() })
                     }
                 }
             }
@@ -59,6 +48,21 @@ struct HostsPage: View {
         .sheet(item: $groupSheet) { draft in GroupSheet(draft: draft) { groupSheet = nil } }
         .sheet(isPresented: $watching) { WatchSheet { watching = false } }
     }
+
+    /// Nothing here while the page is empty: its one action is in the middle.
+    @ViewBuilder private var actions: some View {
+        switch view {
+        case .hosts where !remote.snapshot.hosts.isEmpty:
+            if remote.snapshot.hosts.count > 6 { FilterField(text: $filter, prompt: "Name, address or tag", width: 200) }
+            Button { hostSheet = HostDraft() } label: { Label("New host", systemImage: "plus") }.buttonStyle(.primary)
+        case .groups where !remote.snapshot.groups.isEmpty:
+            Button { groupSheet = GroupDraft() } label: { Label("New group", systemImage: "plus") }.buttonStyle(.primary)
+        case .fleet where !remote.fleet.isEmpty:
+            Button("Watch hosts…") { watching = true }.buttonStyle(.secondary)
+        default:
+            EmptyView()
+        }
+    }
 }
 
 // MARK: - All hosts
@@ -66,116 +70,117 @@ struct HostsPage: View {
 private struct HostList: View {
     @Environment(\.palette) private var palette
     private var remote = RemoteStore.shared
+    @Binding var filter: String
     let onNew: () -> Void
     let onEdit: (RemoteHost) -> Void
-    @State private var filter = ""
-    @State private var selection: Set<String> = []
-    @State private var anchor: String?
+    @State private var selection = RowSelection()
     @State private var confirm: ConfirmRequest?
+    @FocusState private var focused: Bool
 
-    init(onNew: @escaping () -> Void, onEdit: @escaping (RemoteHost) -> Void) {
+    init(filter: Binding<String>, onNew: @escaping () -> Void, onEdit: @escaping (RemoteHost) -> Void) {
+        _filter = filter
         self.onNew = onNew
         self.onEdit = onEdit
     }
 
-    var hosts: [RemoteHost] {
-        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return remote.snapshot.hosts }
-        return remote.snapshot.hosts.filter { host in
-            let group = remote.group(host.groupID)?.name ?? ""
-            return "\(host.name) \(host.hostname) \(host.username) \(host.tags ?? "") \(group)".lowercased().contains(q)
-        }
+    private struct Section: Identifiable {
+        var id: String
+        var title: String?
+        var hosts: [RemoteHost]
     }
+
+    /// The hosts by group, in the groups' own order; what has none comes last.
+    private var sections: [Section] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let names = Dictionary(remote.snapshot.groups.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let hosts = q.isEmpty ? remote.snapshot.hosts : remote.snapshot.hosts.filter { host in
+            "\(host.name) \(host.hostname) \(host.username) \(host.tags ?? "") \(host.groupID.flatMap { names[$0] } ?? "")".lowercased().contains(q)
+        }
+        let byGroup = Dictionary(grouping: hosts) { host in host.groupID.flatMap { names[$0] == nil ? nil : $0 } ?? "" }
+        var out = remote.groupTree.compactMap { item in
+            byGroup[item.group.id].map { Section(id: item.group.id, title: path(of: item.group), hosts: $0) }
+        }
+        if let rest = byGroup[""] { out.append(Section(id: "", title: out.isEmpty ? nil : "Ungrouped", hosts: rest)) }
+        return out
+    }
+
+    /// "Production › Europe": a subgroup's name alone doesn't say whose it is.
+    private func path(of group: HostGroup) -> String {
+        var names = [group.name], seen: Set = [group.id], parent = remote.group(group.parentID)
+        while let next = parent, seen.insert(next.id).inserted {
+            names.insert(next.name, at: 0)
+            parent = remote.group(next.parentID)
+        }
+        return names.joined(separator: " › ")
+    }
+
+    private var selected: [RemoteHost] { remote.snapshot.hosts.filter { selection.ids.contains($0.id) } }
 
     var body: some View {
         if remote.snapshot.hosts.isEmpty {
-            VStack(spacing: Space.lg) {
-                HeroArt("developer", size: 80)
-                EmptyState("No hosts yet", symbol: "server.rack",
-                           message: "Save a server once, then open an SSH session with one click.") {
-                    Button("Add a host", action: onNew).buttonStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            EmptyState("No hosts yet", art: "developer", message: "Save a server once, connect with a click.") {
+                Button("Add a host", action: onNew).buttonStyle(.primary)
             }
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    PageToolbar {
-                        FilterField(text: $filter, prompt: "Filter by name, address or tag")
-                    } trailing: {
-                        Text("Double-click to connect · ⇧-click selects a range")
-                            .font(.ui(.xs)).foregroundStyle(palette.ink4.color)
-                    }
-                    let list = hosts
-                    VStack(spacing: 0) {
-                        if list.isEmpty {
-                            Text("No host matches “\(filter)”.").font(.ui(.sm)).foregroundStyle(palette.ink3.color).padding(Space.xl)
-                        }
-                        ForEach(Array(list.enumerated()), id: \.element.id) { index, host in
-                            if index > 0 { Hairline(inset: 60) }
-                            HostRow(host: host, selected: selection.contains(host.id),
-                                    selectionCount: selection.contains(host.id) ? selection.count : 1,
-                                    onClick: { click(host, in: list) },
-                                    onEdit: { onEdit(host) },
-                                    onDelete: { ask(delete: targets(host)) })
-                        }
-                    }
-                    .card()
+            let sections = sections
+            let order = sections.flatMap { $0.hosts.map(\.id) }
+            let health = Dictionary(remote.fleet.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            DevList {
+                if sections.isEmpty {
+                    Text("Nothing matches “\(filter)”").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                        .frame(maxWidth: .infinity).padding(.top, Space.xxl)
                 }
-                .padding(.horizontal, Space.page + 4)
-                .padding(.bottom, Space.page * 3)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
+                ForEach(sections) { section in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let title = section.title {
+                            GroupHeading(title.masked, trailing: "\(section.hosts.count)").padding(.horizontal, Space.sm)
+                        }
+                        VStack(spacing: 0) {
+                            ForEach(Array(section.hosts.enumerated()), id: \.element.id) { index, host in
+                                if index > 0 { Hairline(inset: 60) }
+                                HostRow(host: host, health: health[host.id], selected: selection.ids.contains(host.id),
+                                        selectionCount: selection.ids.contains(host.id) ? selection.ids.count : 1,
+                                        onClick: {
+                                            selection.click(host.id, in: order)
+                                            focused = true
+                                        },
+                                        onEdit: { onEdit(host) },
+                                        onDelete: { ask(delete: selection.ids.contains(host.id) ? selected : [host]) })
+                            }
+                        }
+                        .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
+                        .card()
+                    }
+                }
             }
-            .scrollContentBackground(.hidden)
-            .onDeleteCommand { ask(delete: remote.snapshot.hosts.filter { selection.contains($0.id) }) }
+            .rowKeys($selection, order: order, focus: $focused) { ask(delete: selected) }
             .onKeyPress(.return) {
-                guard selection.count == 1, let host = remote.host(selection.first) else { return .ignored }
+                guard selection.ids.count == 1, let host = selected.first else { return .ignored }
                 remote.connect(host)
                 return .handled
             }
-            .onExitCommand { selection = [] }
             .overlay(alignment: .bottom) {
-                if selection.count > 1 {
-                    SelectionBar(count: selection.count, noun: "host") { selection = [] } actions: {
-                        Button("Delete", role: .destructive) { ask(delete: remote.snapshot.hosts.filter { selection.contains($0.id) }) }
-                            .buttonStyle(.lowtide(.destructive, size: .small))
+                if selection.ids.count > 1 {
+                    SelectionBar(count: selection.ids.count, noun: "host") { selection.clear() } actions: {
+                        Button("Connect") { selected.forEach(remote.connect) }.buttonStyle(.lowtide(.secondary, size: .small))
+                        Button("Delete", role: .destructive) { ask(delete: selected) }.buttonStyle(.lowtide(.destructive, size: .small))
                     }
                     .padding(.bottom, Space.xl)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(Motion.spring, value: selection.count > 1)
+            .animation(Motion.spring, value: selection.ids.count > 1)
             .confirmation($confirm)
-        }
-    }
-
-    private func targets(_ host: RemoteHost) -> [RemoteHost] {
-        selection.contains(host.id) ? remote.snapshot.hosts.filter { selection.contains($0.id) } : [host]
-    }
-
-    /// Click selects, ⌘-click adds, ⇧-click selects a range.
-    private func click(_ host: RemoteHost, in list: [RemoteHost]) {
-        let flags = NSEvent.modifierFlags
-        if flags.contains(.command) {
-            if selection.contains(host.id) { selection.remove(host.id) } else { selection.insert(host.id) }
-            anchor = host.id
-        } else if flags.contains(.shift), let anchor, let a = list.firstIndex(where: { $0.id == anchor }),
-                  let b = list.firstIndex(where: { $0.id == host.id }) {
-            selection = Set(list[min(a, b)...max(a, b)].map(\.id))
-        } else {
-            selection = [host.id]
-            anchor = host.id
         }
     }
 
     private func ask(delete hosts: [RemoteHost]) {
         guard !hosts.isEmpty else { return }
         confirm = ConfirmRequest(
-            title: hosts.count > 1 ? "Delete \(hosts.count) saved hosts?" : "Delete saved host?",
-            message: "Delete \(hosts.count > 1 ? LowtideKitFormat.count(hosts.count, "host") : "“\(hosts[0].name)”") from Lowtide? Their port forwards are removed too. Credentials and local SSH keys are kept.",
-            confirm: hosts.count > 1 ? "Delete \(hosts.count) Hosts" : "Delete Host") {
-            selection.subtract(hosts.map(\.id))
+            title: hosts.count > 1 ? "Delete \(hosts.count) hosts?" : "Delete “\(hosts[0].name)”?",
+            message: "Their port forwards go too. Credentials stay.",
+            confirm: "Delete") {
+            selection.clear()
             Task { await RemoteStore.shared.delete(hosts: hosts) }
         }
     }
@@ -185,6 +190,7 @@ private struct HostRow: View {
     @Environment(\.palette) private var palette
     @State private var hovering = false
     let host: RemoteHost
+    let health: Fleet.Server?
     let selected: Bool
     let selectionCount: Int
     let onClick: () -> Void
@@ -194,57 +200,79 @@ private struct HostRow: View {
     private var remote: RemoteStore { RemoteStore.shared }
 
     var body: some View {
-        let live = remote.isConnected(host)
-        let identity = remote.resolution.identity(for: host)
         HStack(spacing: Space.md) {
-            DevGlyphTile("hosts", live: live)
+            HostTile(host: host)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Space.sm) {
-                    if let color = host.color.flatMap(ColorValue.parse) {
-                        // The host's own colour, the one it carries in tabs.
-                        Circle().fill(color.color).frame(width: 8, height: 8)
+                    Text(host.name.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1).layoutPriority(1)
+                    ForEach(host.tagList.prefix(3), id: \.self) { tag in
+                        Text(tag.masked).font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1)
                     }
-                    Text(host.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    if live { Badge("Connected", tone: .ok) }
-                    if let group = remote.group(host.groupID) { Badge(group.name) }
-                    if let identity { Badge(identity.name) }
-                    if remote.watched.contains(host.id) { Badge("Watched") }
                 }
-                Sensitive(text: host.address, font: .mono(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                Sensitive(text: Self.address(host), font: .mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.md)
-            if hovering {
-                HStack(spacing: Space.xs) {
-                    Button("Connect") { remote.connect(host) }.buttonStyle(.lowtide(.secondary, size: .small))
-                    IconButton("pencil", help: "Edit", action: onEdit)
-                    IconButton("trash", help: "Delete", action: onDelete)
+            if let health { HostHealth(server: health) }
+            ZStack(alignment: .trailing) {
+                if hovering {
+                    HStack(spacing: 2) {
+                        Button("Connect") { remote.connect(host) }.buttonStyle(.lowtide(.secondary, size: .small))
+                        IconMenu("ellipsis", help: "More") { items }
+                    }
+                    .transition(.opacity)
+                } else if let last = host.lastConnectedAt {
+                    Text(LowtideKitFormat.ago(Date(timeIntervalSince1970: Double(last) / 1000)))
+                        .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
+                        .transition(.opacity)
                 }
-                .transition(.opacity)
-            } else if let last = host.lastConnectedAt {
-                Text(LowtideKitFormat.ago(Date(timeIntervalSince1970: Double(last) / 1000)))
-                    .font(.ui(.xs)).foregroundStyle(palette.ink4.color)
             }
+            .frame(width: 116, alignment: .trailing)
         }
         .padding(.horizontal, Space.lg)
-        .frame(minHeight: 54)
-        .background((selected ? palette.selectedBrand : hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color)
-        .contentShape(.rect)
+        .frame(height: 56)
+        .modifier(RowGround(selected: selected, hovering: hovering))
         .onHover { hovering = $0 }
-        .animation(Motion.fast, value: hovering)
         .onTapGesture(count: 2) { remote.connect(host) }
-        .onTapGesture(perform: onClick)
-        .contextMenu {
-            Button("Connect") { remote.connect(host) }
-            Button("Edit Host…", action: onEdit)
-            Button(remote.watched.contains(host.id) ? "Stop Watching in Fleet" : "Watch in Fleet") { remote.toggleWatch(host) }
-            Button("Copy Address") {
-                Files.copy("\(host.username)@\(host.hostname)" + (host.port == 22 ? "" : ":\(host.port)"))
-            }
-            Divider()
-            Button(selectionCount > 1 ? "Delete \(selectionCount) Hosts…" : "Delete…", role: .destructive, action: onDelete)
-        }
+        .simultaneousGesture(TapGesture().onEnded(onClick))
+        .contextMenu { items }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: "Connect") { remote.connect(host) }
+    }
+
+    @ViewBuilder private var items: some View {
+        Button("Connect") { remote.connect(host) }
+        Button("Copy Address") { Files.copy(Self.address(host)) }
+        Button(remote.watched.contains(host.id) ? "Stop Watching in Fleet" : "Watch in Fleet") { remote.toggleWatch(host) }
+        Divider()
+        Button("Edit…", action: onEdit)
+        Button(selectionCount > 1 ? "Delete \(selectionCount) Hosts…" : "Delete…", role: .destructive, action: onDelete)
+    }
+
+    static func address(_ host: RemoteHost) -> String {
+        "\(host.username)@\(host.hostname)" + (host.port == 22 ? "" : ":\(host.port)")
+    }
+}
+
+/// A watched host's pulse in its row: load over the last hour and how far
+/// away it is, or what's wrong.
+private struct HostHealth: View {
+    @Environment(\.palette) private var palette
+    let server: Fleet.Server
+
+    var body: some View {
+        HStack(spacing: Space.sm) {
+            if server.troubled {
+                Badge(server.state.label, tone: server.state.tone).help((server.error ?? "").masked)
+            } else if server.state == .ok {
+                if server.history.count > 1 {
+                    Sparkline(values: server.history.map(\.load), tone: server.pressure, maxValue: server.loadCeiling)
+                        .frame(width: 72, height: 20)
+                }
+                Text(server.rtt.map { "\($0) ms" } ?? "").font(.ui(.xs)).monospacedDigit()
+                    .foregroundStyle(palette.ink3.color).frame(width: 56, alignment: .trailing)
+            }
+        }
+        .contentShape(.rect)
     }
 }
 
@@ -257,6 +285,7 @@ struct HostDraft: Identifiable {
     var hostname = ""
     var port = "22"
     var username = ""
+    var color: String?
     var identityID: String?
     var groupID: String?
     var jumpHostID: String?
@@ -272,6 +301,7 @@ struct HostDraft: Identifiable {
         hostname = host?.hostname ?? ""
         port = String(host?.port ?? 22)
         username = host?.username ?? ""
+        color = host?.color
         identityID = host?.identityID
         groupID = host?.groupID
         jumpHostID = host?.jumpHostID
@@ -312,79 +342,72 @@ struct HostEditor: View {
         let probe = RemoteHost(name: "", hostname: "", username: "", groupID: draft.groupID)
         guard let group = remote.resolution.identitySource(for: probe),
               let identity = remote.identity(group.identityID) else { return nil }
-        return "From \(group.name): \(identity.name)"
+        return "\(identity.name), from \(group.name)".masked
     }
 
     var body: some View {
-        DevSheet(draft.host == nil ? "New host" : "Edit host", description: "Saved on this Mac. Passwords go to the Keychain.") {
-            DevField("Name") { TextField("Media server", text: $draft.name).devField() }
-            HStack(alignment: .top, spacing: Space.sm) {
-                DevField("Hostname or IP") { TextField("server.example.com", text: $draft.hostname).devField() }
-                DevField("Port") { TextField("22", text: $draft.port).devField() }.frame(width: 90)
+        DevSheet(draft.host == nil ? "New host" : "Edit host") {
+            HStack(alignment: .top, spacing: Space.lg) {
+                DevField("Name") { TextField("Media server", text: $draft.name).devField() }
+                DevField("Color") { HueField(color: $draft.color).frame(height: 28) }.fixedSize(horizontal: true, vertical: false)
             }
-            DevField("User") { TextField("root", text: $draft.username).devField() }
             HStack(alignment: .top, spacing: Space.sm) {
-                DevField("Credential", hint: draft.identityID == nil && !draft.newPassword ? inherited : nil) {
+                DevField("User") { TextField("root", text: $draft.username).devField() }.frame(width: 110)
+                DevField("Address") { TextField("server.example.com", text: $draft.hostname).devField() }
+                DevField("Port") { TextField("22", text: $draft.port).devField() }.frame(width: 72)
+            }
+            HStack(alignment: .top, spacing: Space.sm) {
+                DevField("Credential") {
                     Picker("Credential", selection: credentialBinding) {
-                        Text(inherited == nil ? "Default (ssh-agent, ~/.ssh)" : "From its group").tag("")
+                        Text(inherited ?? "ssh default").tag("")
                         if !remote.snapshot.identities.isEmpty { Divider() }
                         ForEach(remote.snapshot.identities) { identity in
-                            Text("\(identity.name) (\(identity.kind == .password ? "Password" : "SSH key"))").tag(identity.id)
+                            Text("\(identity.name.masked) (\(identity.kind == .password ? "password" : "SSH key"))").tag(identity.id)
                         }
                         Divider()
-                        Text("Save a new password…").tag(Self.newPassword)
+                        Text("New password…").tag(Self.newPassword)
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
                 DevField("Group") {
                     Picker("Group", selection: $draft.groupID) {
-                        Text("Ungrouped").tag(String?.none)
+                        Text("None").tag(String?.none)
                         ForEach(remote.groupTree, id: \.group.id) { item in
-                            Text(String(repeating: "   ", count: item.depth) + item.group.name).tag(Optional(item.group.id))
+                            Text(String(repeating: "   ", count: item.depth) + item.group.name.masked).tag(Optional(item.group.id))
                         }
                     }
-                    .labelsHidden()
+                    .devPicker()
                 }
             }
             if draft.newPassword {
                 HStack(alignment: .top, spacing: Space.sm) {
-                    DevField("Password name", hint: "Saved as a reusable credential.") {
-                        TextField("Host password", text: $draft.passwordName).devField()
-                    }
-                    DevField("Password", hint: "Kept in the Keychain, never in the vault.") {
-                        SecureField("Enter password", text: $draft.password).devField()
-                    }
+                    DevField("Password name") { TextField("Host password", text: $draft.passwordName).devField() }
+                    DevField("Password", hint: "Kept in the Keychain") { SecureField("", text: $draft.password).devField() }
                 }
                 .padding(Space.md)
-                .background(palette.fill.color, in: .rect(cornerRadius: Radius.lg))
+                .background(palette.fill.color, in: .rect(cornerRadius: Radius.lg, style: .continuous))
+                .transition(.opacity)
             }
-            DevField("Jump host", hint: "Route this connection through another saved host. Hosts in a group with a jump host use it unless they set their own.") {
-                Picker("Jump host", selection: $draft.jumpHostID) {
-                    Text("Direct connection").tag(String?.none)
-                    ForEach(remote.snapshot.hosts.filter { $0.id != draft.host?.id }) { host in
-                        Text(host.name).tag(Optional(host.id))
+            HStack(alignment: .top, spacing: Space.sm) {
+                DevField("Jump host") {
+                    Picker("Jump host", selection: $draft.jumpHostID) {
+                        Text("None").tag(String?.none)
+                        ForEach(remote.snapshot.hosts.filter { $0.id != draft.host?.id }) { host in
+                            Text(host.name.masked).tag(Optional(host.id))
+                        }
                     }
+                    .devPicker()
                 }
-                .labelsHidden()
+                DevField("Tags") { TextField("production, api", text: $draft.tags).devField() }
             }
-            DevField("Tags", hint: "Separate with commas. The filter finds hosts by tag.") {
-                TextField("production, api, us-east", text: $draft.tags).devField()
-            }
-            DevField("Notes") {
-                TextEditor(text: $draft.notes)
-                    .font(.ui(.sm))
-                    .scrollContentBackground(.hidden)
-                    .padding(Space.xs)
-                    .frame(height: 64)
-                    .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(palette.line.color))
-            }
-            if let problem { Text(problem).font(.ui(.xs)).foregroundStyle(palette.bad.color) }
+            DevField("Notes") { TextEditor(text: $draft.notes).font(.ui(.sm)).devEditor(height: 64) }
+            if let problem { DevProblem(problem) }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-            Button(draft.host == nil ? "Save host" : "Save changes", action: save)
-                .buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(saving)
+            Button("Save", action: save).buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(saving)
         }
+        .animation(Motion.fast, value: draft.newPassword)
+        .onChange(of: draft.groupID) { problem = nil }
     }
 
     private func save() {
@@ -392,19 +415,19 @@ struct HostEditor: View {
         let hostname = draft.hostname.trimmingCharacters(in: .whitespaces)
         let user = draft.username.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !hostname.isEmpty, !user.isEmpty else {
-            problem = "Name, hostname and user are required."
+            problem = "Name, user and address are needed"
             return
         }
         guard let port = Int(draft.port.trimmingCharacters(in: .whitespaces)), SSHCommand.validPort(port) else {
-            problem = "The port must be between 1 and 65535."
+            problem = "Ports go from 1 to 65535"
             return
         }
         do { try SSHCommand.validate(user: user, host: hostname) } catch {
-            problem = "Hostname and user can't contain spaces or start with a dash."
+            problem = "User and address can't have spaces or start with a dash"
             return
         }
         if draft.newPassword, draft.password.isEmpty {
-            problem = "Enter the password you want to save."
+            problem = "Enter the password"
             return
         }
         saving = true
@@ -426,6 +449,7 @@ struct HostEditor: View {
             host.hostname = hostname
             host.port = port
             host.username = user
+            host.color = draft.color
             host.identityID = identityID
             host.groupID = draft.groupID
             host.jumpHostID = draft.jumpHostID
@@ -433,8 +457,6 @@ struct HostEditor: View {
             host.tags = tags.isEmpty ? nil : tags
             host.notes = draft.notes.isEmpty ? nil : draft.notes
             if await remote.save(host) {
-                remote.syncFleet()
-                Toasts.shared.show(draft.host == nil ? "Saved \(name)" : "Updated \(name)")
                 close()
             } else if let created {
                 // Keep the original error; the new password goes with the failed save.
@@ -442,6 +464,39 @@ struct HostEditor: View {
             }
             saving = false
         }
+    }
+}
+
+/// A host's color: none, or one of the theme's hues.
+private struct HueField: View {
+    @Environment(\.palette) private var palette
+    @Binding var color: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            swatch(nil, name: "None")
+            ForEach(HostColor.hues, id: \.hue) { swatch("hue:\(Int($0.hue))", name: $0.name) }
+        }
+    }
+
+    private func swatch(_ value: String?, name: String) -> some View {
+        let on = color == value
+        return Button { color = value } label: {
+            Circle()
+                .fill((HostColor.color(value, palette) ?? palette.fill).color)
+                .overlay {
+                    if value == nil { Image(systemName: "line.diagonal").font(.system(size: 9)).foregroundStyle(palette.ink4.color) }
+                }
+                .frame(width: 16, height: 16)
+                .padding(3)
+                .overlay(Circle().strokeBorder(on ? palette.ink2.color : .clear, lineWidth: 1.5))
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .animation(Motion.fast, value: on)
     }
 }
 
@@ -468,6 +523,8 @@ private struct GroupList: View {
     @Environment(\.palette) private var palette
     private var remote = RemoteStore.shared
     @State private var confirm: ConfirmRequest?
+    @State private var selection = RowSelection()
+    @FocusState private var focused: Bool
     let onNew: () -> Void
     let onEdit: (GroupDraft) -> Void
 
@@ -476,43 +533,48 @@ private struct GroupList: View {
         self.onEdit = onEdit
     }
 
+    private var selected: HostGroup? { remote.snapshot.groups.first { selection.ids.contains($0.id) } }
+
     var body: some View {
         if remote.snapshot.groups.isEmpty {
-            VStack(spacing: Space.lg) {
-                HeroArt("developer", size: 80)
-                EmptyState("No groups yet", symbol: "folder",
-                           message: "Group hosts by environment or project, and give the group one credential and jump host they all use.") {
-                    Button("New group", action: onNew).buttonStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            EmptyState("No groups yet", art: "developer", message: "One credential and jump host for many servers.") {
+                Button("New group", action: onNew).buttonStyle(.primary)
             }
         } else {
-            ScrollView {
+            let tree = remote.groupTree
+            let resolution = remote.resolution
+            let order = tree.map(\.group.id)
+            DevList {
                 VStack(spacing: 0) {
-                    let tree = remote.groupTree
                     ForEach(Array(tree.enumerated()), id: \.element.group.id) { index, item in
-                        if index > 0 { Hairline(inset: 60) }
-                        GroupRow(group: item.group, depth: item.depth,
+                        if index > 0 { Hairline(inset: 60 + CGFloat(item.depth) * 28) }
+                        GroupRow(group: item.group, depth: item.depth, hosts: resolution.hosts(inGroups: [item.group.id]),
+                                 selected: selection.ids.contains(item.group.id),
+                                 onClick: {
+                                     selection.click(item.group.id, in: order, [])
+                                     focused = true
+                                 },
                                  onEdit: { onEdit(GroupDraft(item.group)) },
                                  onAddChild: { onEdit(GroupDraft(parent: item.group.id)) },
                                  onDelete: { ask(delete: item.group) })
                     }
                 }
+                .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
                 .card()
-                .padding(.horizontal, Space.page + 4)
-                .padding(.bottom, Space.page * 2)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
             }
-            .scrollContentBackground(.hidden)
+            .rowKeys($selection, order: order, focus: $focused) { if let selected { ask(delete: selected) } }
+            .onKeyPress(.return) {
+                guard let selected else { return .ignored }
+                onEdit(GroupDraft(selected))
+                return .handled
+            }
             .confirmation($confirm)
         }
     }
 
     private func ask(delete group: HostGroup) {
-        confirm = ConfirmRequest(title: "Delete host group?",
-                                 message: "Delete “\(group.name)”? Its hosts and subgroups move to the top level.",
-                                 confirm: "Delete Group") {
+        confirm = ConfirmRequest(title: "Delete “\(group.name)”?", message: "Its hosts and subgroups move to the top level.",
+                                 confirm: "Delete") {
             Task { await RemoteStore.shared.delete(group) }
         }
     }
@@ -523,51 +585,55 @@ private struct GroupRow: View {
     @State private var hovering = false
     let group: HostGroup
     let depth: Int
+    let hosts: [RemoteHost]
+    let selected: Bool
+    let onClick: () -> Void
     let onEdit: () -> Void
     let onAddChild: () -> Void
     let onDelete: () -> Void
 
     private var remote: RemoteStore { RemoteStore.shared }
 
+    /// What its hosts get from it.
     var detail: String {
-        var parts: [String] = []
-        if let parent = remote.group(group.parentID) { parts.append("In \(parent.name)") }
-        parts.append(remote.identity(group.identityID).map { "Uses \($0.name)" } ?? "No credential")
-        if let jump = remote.host(group.jumpHostID) { parts.append("Through \(jump.name)") }
-        let count = remote.resolution.hosts(inGroups: [group.id]).count
-        parts.append(LowtideKitFormat.count(count, "host"))
+        var parts = [LowtideKitFormat.count(hosts.count, "host")]
+        if let identity = remote.identity(group.identityID) { parts.append(identity.name) }
+        if let jump = remote.host(group.jumpHostID) { parts.append("through \(jump.name)") }
         return parts.joined(separator: " · ")
     }
 
     var body: some View {
         HStack(spacing: Space.md) {
-            DevGlyphTile("hosts")
+            Image(systemName: hosts.isEmpty ? "folder" : "folder.fill").font(.system(size: 14)).foregroundStyle(palette.ink2.color)
+                .frame(width: 32, height: 32)
+                .background(palette.fill.color, in: .rect(cornerRadius: Radius.md, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(group.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                Text(detail).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                Text(group.name.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
+                Text(detail.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.md)
             if hovering {
-                HStack(spacing: Space.xs) {
-                    IconButton("folder.badge.plus", help: "New subgroup", action: onAddChild)
-                    IconButton("pencil", help: "Edit", action: onEdit)
-                    IconButton("trash", help: "Delete", action: onDelete)
-                }
+                IconButton("folder.badge.plus", help: "New subgroup", action: onAddChild)
+                IconMenu("ellipsis", help: "More") { items }
+            } else {
+                HostStack(hosts: hosts)
             }
         }
         .padding(.leading, Space.lg + CGFloat(depth) * 28)
         .padding(.trailing, Space.lg)
-        .frame(minHeight: 54)
-        .background(hovering ? palette.hover.color : .clear)
-        .contentShape(.rect)
+        .frame(height: 56)
+        .modifier(RowGround(selected: selected, hovering: hovering))
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onEdit)
-        .contextMenu {
-            Button("Edit Group…", action: onEdit)
-            Button("New Subgroup…", action: onAddChild)
-            Divider()
-            Button("Delete…", role: .destructive, action: onDelete)
-        }
+        .simultaneousGesture(TapGesture().onEnded(onClick))
+        .contextMenu { items }
+    }
+
+    @ViewBuilder private var items: some View {
+        Button("Edit…", action: onEdit)
+        Button("New Subgroup…", action: onAddChild)
+        Divider()
+        Button("Delete…", role: .destructive, action: onDelete)
     }
 }
 
@@ -585,43 +651,45 @@ private struct GroupSheet: View {
 
     var body: some View {
         let excluded = draft.group.map { remote.descendants(of: $0.id) } ?? []
-        DevSheet(draft.group == nil ? "New host group" : "Edit host group",
-                 description: "Hosts in the group use its credential and jump host unless they set their own. Subgroups inherit them too.") {
-            DevField("Name") { TextField("Production, staging, homelab…", text: $draft.name).devField() }
-            DevField("Parent group") {
-                Picker("Parent group", selection: $draft.parentID) {
-                    Text("None (top level)").tag(String?.none)
+        DevSheet(draft.group == nil ? "New group" : "Edit group") {
+            DevField("Name") { TextField("Production", text: $draft.name).devField() }
+            DevField("Inside") {
+                Picker("Inside", selection: $draft.parentID) {
+                    Text("Top level").tag(String?.none)
                     ForEach(remote.groupTree.filter { !excluded.contains($0.group.id) }, id: \.group.id) { item in
-                        Text(String(repeating: "   ", count: item.depth) + item.group.name).tag(Optional(item.group.id))
+                        Text(String(repeating: "   ", count: item.depth) + item.group.name.masked).tag(Optional(item.group.id))
                     }
                 }
-                .labelsHidden()
+                .devPicker()
             }
-            DevField("Default credential") {
-                Picker("Default credential", selection: $draft.identityID) {
-                    Text("None").tag(String?.none)
-                    ForEach(remote.snapshot.identities) { identity in Text(identity.name).tag(Optional(identity.id)) }
+            HStack(alignment: .top, spacing: Space.sm) {
+                DevField("Credential") {
+                    Picker("Credential", selection: $draft.identityID) {
+                        Text("None").tag(String?.none)
+                        ForEach(remote.snapshot.identities) { identity in Text(identity.name.masked).tag(Optional(identity.id)) }
+                    }
+                    .devPicker()
                 }
-                .labelsHidden()
-            }
-            DevField("Jump host") {
-                Picker("Jump host", selection: $draft.jumpHostID) {
-                    Text("Direct connection").tag(String?.none)
-                    ForEach(remote.snapshot.hosts) { host in Text(host.name).tag(Optional(host.id)) }
+                DevField("Jump host") {
+                    Picker("Jump host", selection: $draft.jumpHostID) {
+                        Text("None").tag(String?.none)
+                        ForEach(remote.snapshot.hosts) { host in Text(host.name.masked).tag(Optional(host.id)) }
+                    }
+                    .devPicker()
                 }
-                .labelsHidden()
             }
-            if let problem { Text(problem).font(.ui(.xs)).foregroundStyle(palette.bad.color) }
+            Text("For every host in it without its own").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            if let problem { DevProblem(problem) }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-            Button("Save group", action: save).buttonStyle(.primary).keyboardShortcut(.defaultAction)
+            Button("Save", action: save).buttonStyle(.primary).keyboardShortcut(.defaultAction)
         }
     }
 
     private func save() {
         let name = draft.name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else {
-            problem = "Name is required."
+            problem = "Give it a name"
             return
         }
         var group = draft.group ?? HostGroup(name: name)
@@ -629,12 +697,6 @@ private struct GroupSheet: View {
         group.parentID = draft.parentID
         group.identityID = draft.identityID
         group.jumpHostID = draft.jumpHostID
-        Task {
-            if await remote.save(group) {
-                remote.syncFleet()
-                Toasts.shared.show("Saved \(name)")
-                close()
-            }
-        }
+        Task { if await remote.save(group) { close() } }
     }
 }

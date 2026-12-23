@@ -24,7 +24,8 @@ public actor AskEngine {
         public var reason: String
     }
 
-    private var sessions: [String: LanguageModelSession] = [:]
+    private var sessions: [String: (session: LanguageModelSession, day: Date)] = [:]
+    private let turns = Turns()
     /// Where the running question's tool calls are reported (questions run
     /// one at a time; the model calls tools from its own tasks).
     private nonisolated let sink = EventSink()
@@ -60,19 +61,22 @@ public actor AskEngine {
     }
 
     func session(_ key: String) -> LanguageModelSession {
-        if let existing = sessions[key] { return existing }
+        // The instructions say what day it is: a conversation left open
+        // overnight starts afresh instead of answering for yesterday.
+        let today = Calendar.current.startOfDay(for: .now)
+        if let existing = sessions[key], existing.day == today { return existing.session }
         let wired = AskTools.wired
         let report: @Sendable (AskEvent) -> Void = { [sink] event in sink.yield(event) }
         let tools: [any Tool] = wired.map { DynamicTool($0, report: report) }
         let created = LanguageModelSession(tools: tools, instructions: Self.instructions(now: .now, tools: wired.map(\.name)))
-        sessions[key] = created
+        sessions[key] = (created, today)
         return created
     }
 
-    /// Warms the model so the first answer starts sooner.
-    public func prewarm() {
+    /// Warms the model and this conversation, so its first answer starts sooner.
+    public func prewarm(_ key: String) {
         guard Self.availability().available else { return }
-        session("default").prewarm()
+        session(key).prewarm()
     }
 
     /// Starts a new conversation under `key` (the model forgets the old one).
@@ -82,7 +86,14 @@ public actor AskEngine {
     /// task stops the answer.
     public nonisolated func ask(_ question: String, conversation: String) -> AsyncStream<AskEvent> {
         AsyncStream { continuation in
-            let task = Task { await self.answer(question, conversation: conversation, into: continuation) }
+            // One at a time: a question asked while another is still winding
+            // down would take its lookups, and the model refuses two at once.
+            let task = Task {
+                await self.turns.next {
+                    guard !Task.isCancelled else { return continuation.finish() }
+                    await self.answer(question, conversation: conversation, into: continuation)
+                }
+            }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
@@ -141,6 +152,22 @@ public actor AskEngine {
         case .assetsUnavailable: return (false, "Apple Intelligence is still getting ready. Try again in a few minutes.")
         default: return (false, "The on-device model couldn't answer (\(error.localizedDescription)).")
         }
+    }
+}
+
+/// Runs work in the order it came, each piece after the one before it ended.
+/// Cancelling the caller cancels its piece.
+actor Turns {
+    private var last: Task<Void, Never>?
+
+    func next(_ work: @escaping @Sendable () async -> Void) async {
+        let before = last
+        let mine = Task {
+            await before?.value
+            await work()
+        }
+        last = mine
+        await withTaskCancellationHandler { await mine.value } onCancel: { mine.cancel() }
     }
 }
 

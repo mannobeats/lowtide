@@ -14,23 +14,23 @@ struct RuleHelp {
     var todo: String
 
     static let all: [String: RuleHelp] = [
-        "applescript": RuleHelp(look: .processes, means: "AppleScript can drive other apps, show fake password prompts and read what they show. Package scripts have no reason to use it.", name: "AppleScript from an install", todo: "Read the command below. If you didn't expect it, remove the package and check System Settings → Privacy & Security → Automation."),
-        "background": RuleHelp(means: "The command was moved to the background (or still had its terminal) when the run was written up, so it may still be doing things.", name: "Still running", todo: "Nothing, if you sent it to the background yourself."),
-        "credentials": RuleHelp(look: .files, means: "Files that hold keys or tokens (SSH, cloud, registry, Git credentials) changed while the install ran. Malicious packages steal or plant credentials here.", name: "Credentials changed", todo: "Open each file and check what changed. Rotate any token you can't account for, and remove the package if it did this."),
-        "cron": RuleHelp(look: .processes, means: "Scheduled jobs make something run again later, long after the install finished.", name: "Scheduled job changed", todo: "Run crontab -l in a terminal and remove any line you didn't add."),
-        "decode": RuleHelp(look: .processes, means: "Decoding base64 during an install often hides a second script from anyone reading the package.", name: "Hidden data decoded", todo: "Read the command and the package's install script before you run it again."),
-        "download": RuleHelp(look: .processes, means: "A download outside the package manager fetches code the registry never checked. Common for binaries (esbuild, Electron), but it is also how droppers work.", name: "Extra download", todo: "Check the address is the package's own site. If not, remove the package."),
-        "executable": RuleHelp(look: .processes, means: "A file was made executable. Normal for binaries a package ships; worth knowing when the file came from an extra download.", name: "Made executable", todo: "Nothing, unless the file is somewhere unexpected."),
-        "inline-code": RuleHelp(look: .processes, means: "A script ran code passed on its command line instead of from a file in the package.", name: "Inline code", todo: "Read the command below; most are harmless one-liners."),
-        "keychain": RuleHelp(look: .processes, means: "The security tool reads and changes the login keychain, where passwords and tokens live. Installs have no reason to touch it.", name: "Keychain access", todo: "Remove the package, then check Keychain Access for items changed around this time."),
-        "left-running": RuleHelp(look: .processes, means: "A process the install started was still running after it ended. Installs normally finish completely.", name: "Left running", todo: "Stop it below unless it is a tool you know (a build server, a daemon you asked for)."),
-        "quarantine": RuleHelp(look: .processes, means: "Removing the quarantine flag stops Gatekeeper from checking a downloaded app or binary before it first runs.", name: "Gatekeeper bypass", todo: "Find the file it cleared and check where it came from. Move it to the Trash if you don't know it."),
-        "service": RuleHelp(look: .processes, means: "launchctl registers a background service that starts again at login. This is how malware stays on a Mac.", name: "Background service", todo: "Look in ~/Library/LaunchAgents for a new file. Protection → Permissions lists everything that runs at login."),
-        "socket": RuleHelp(look: .processes, means: "Raw sockets (nc, socat) are how reverse shells give someone else a terminal on your Mac.", name: "Raw network socket", todo: "Treat this as serious: stop the process, remove the package and check what it connected to."),
-        "ssh": RuleHelp(look: .processes, means: "An SSH connection during an install can be a Git dependency, or a way to send data out.", name: "SSH connection", todo: "Check the host is a Git server you use."),
-        "startup": RuleHelp(look: .files, means: "Launch agents and shell start-up files run something every time you log in or open a terminal. Installs rarely need to.", name: "Start-up changed", todo: "Open each file. Remove what you didn't add, and the package that added it."),
-        "sudo": RuleHelp(look: .processes, means: "Administrator rights let a script change anything on the Mac. Few packages need them.", name: "Administrator rights", todo: "Don't type your password into a prompt you didn't expect."),
-        "unexpected-host": RuleHelp(look: .hosts, means: "The install talked to hosts outside its registry. Packages with binaries fetch from their own servers; anything sending more than it received is the part to question.", name: "Outside the registry", todo: "Open Hosts to see how much went each way and which process connected."),
+        "applescript": RuleHelp(look: .processes, means: "AppleScript can drive other apps and fake password prompts.", name: "AppleScript", todo: "If you didn't expect it, remove the package."),
+        "background": RuleHelp(means: "It was still running when this was written up.", name: "Still running", todo: "Nothing, if you sent it to the background."),
+        "credentials": RuleHelp(look: .files, means: "Files that hold keys or tokens changed during the install.", name: "Credentials changed", todo: "Check each file. Rotate any token you can't account for."),
+        "cron": RuleHelp(look: .processes, means: "It scheduled something to run again later.", name: "Scheduled job", todo: "Run crontab -l and remove lines you didn't add."),
+        "decode": RuleHelp(look: .processes, means: "Base64 often hides a second script.", name: "Hidden data decoded", todo: "Read the install script before running it again."),
+        "download": RuleHelp(look: .processes, means: "It fetched something the registry never checked.", name: "Extra download", todo: "Check the address is the package's own site."),
+        "executable": RuleHelp(look: .processes, means: "Normal for packages that ship binaries.", name: "Made executable", todo: "Nothing, unless the file is somewhere odd."),
+        "inline-code": RuleHelp(look: .processes, means: "A script ran code from its command line.", name: "Inline code", todo: "Read the command; most are harmless."),
+        "keychain": RuleHelp(look: .processes, means: "Installs have no reason to touch the keychain.", name: "Keychain access", todo: "Remove the package, then check Keychain Access for changes."),
+        "left-running": RuleHelp(look: .processes, means: "A process it started outlived it.", name: "Left running", todo: "Stop it unless you know the tool."),
+        "quarantine": RuleHelp(look: .processes, means: "Without the flag, Gatekeeper won't check the file before it first runs.", name: "Gatekeeper bypass", todo: "Check where the file came from."),
+        "service": RuleHelp(look: .processes, means: "It added a service that starts again at login.", name: "Background service", todo: "See it in Protection → Permissions."),
+        "socket": RuleHelp(look: .processes, means: "Raw sockets are how reverse shells work.", name: "Raw network socket", todo: "Stop the process, remove the package, check what it reached."),
+        "ssh": RuleHelp(look: .processes, means: "Often a Git dependency, sometimes a way out for data.", name: "SSH connection", todo: "Check the host is a Git server you use."),
+        "startup": RuleHelp(look: .files, means: "Something now runs at every login or new terminal.", name: "Start-up changed", todo: "Open each file and remove what you didn't add."),
+        "sudo": RuleHelp(look: .processes, means: "Administrator rights can change anything on the Mac.", name: "Administrator rights", todo: "Don't type your password into a prompt you didn't expect."),
+        "unexpected-host": RuleHelp(look: .hosts, means: "It talked to hosts outside its registry.", name: "Outside the registry", todo: "Check how much was sent, and by what."),
     ]
 }
 
@@ -57,12 +57,12 @@ struct RunFindings: View {
 
     @ViewBuilder
     private func row(_ finding: RunFinding) -> some View {
-        let text = Text(finding.text)
+        let text = Text(finding.text.masked)
             .font(.ui(.sm))
             .foregroundStyle((finding.severity == .info ? palette.ink2 : palette.ink).color)
             .lineLimit(2)
             .truncationMode(.tail)
-            .help(finding.text)
+            .help(finding.text.masked)
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
         // Receipts saved before findings named their rule.
@@ -79,8 +79,7 @@ struct RunFindings: View {
                 }
                 if !finding.evidence.isEmpty { Evidence(finding: finding) }
                 Text(help.means).foregroundStyle(palette.ink2.color).frame(maxWidth: 560, alignment: .leading)
-                Text("\(Text("What to do: ").font(.ui(.xs, .medium)).foregroundStyle(palette.ink2.color))\(help.todo)")
-                    .foregroundStyle(palette.ink3.color)
+                Text(help.todo).foregroundStyle(palette.ink3.color)
                     .frame(maxWidth: 560, alignment: .leading)
                 if let look = help.look {
                     Button("Open \(look.rawValue.capitalized)") { onLook(look) }
@@ -113,7 +112,7 @@ private struct Evidence: View {
 
     var body: some View {
         if finding.rule == "unexpected-host" {
-            Text(finding.evidence.joined(separator: ", "))
+            Text(finding.evidence.joined(separator: ", ").masked)
                 .font(.mono(.xxs)).foregroundStyle(palette.ink2.color).textSelection(.enabled)
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -125,6 +124,7 @@ private struct Evidence: View {
                             Text(item)
                                 .font(.mono(.xxs)).foregroundStyle(palette.ink2.color)
                                 .textSelection(.enabled)
+                                .privacyBlur()
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Button("Copy") { FileActions.copy(item, what: "Command") }
                                 .buttonStyle(.lowtide(.quiet, size: .small))

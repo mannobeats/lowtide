@@ -79,12 +79,14 @@ public struct ThreatFinding: Sendable, Identifiable, Hashable {
 
     public var flagged: Bool { kind == .app ? score >= Self.flag : severity == .alert }
 
-    /// What Protection itself found on this Mac in the last week, worst first.
+    /// What Protection itself found on this Mac in the last week and nobody
+    /// has reviewed yet, worst first: the one list every count comes from.
     public static func local(runs: [Run], decoys: Decoys.Status?, exposure: ExposureReport?,
-                             permissions: PermissionMap.Snapshot?, now: Date = .now) -> [ThreatFinding] {
+                             permissions: PermissionMap.Snapshot?, reviewed: Set<UInt64> = [],
+                             now: Date = .now) -> [ThreatFinding] {
         let week = UInt64(max(now.timeIntervalSince1970 - 7 * 86_400, 0) * 1000)
         var found: [ThreatFinding] = []
-        for run in runs where run.ecosystem != nil && run.verdict == .alert && run.started >= week {
+        for run in runs where run.ecosystem != nil && run.verdict == .alert && run.started >= week && !reviewed.contains(run.id) {
             found.append(ThreatFinding(
                 id: "install:\(run.id)", kind: .install, title: RunWords.shortCommand(run.command),
                 detail: run.findings.first?.text, severity: .alert, at: run.startedAt, runID: run.id))

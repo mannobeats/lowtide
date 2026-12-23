@@ -21,8 +21,8 @@ enum TerminalActions {
             ]
         }
         for snippet in RemoteStore.shared.snapshot.snippets {
-            actions.append(AppAction(id: "snippet:\(snippet.id)", title: "Run \(snippet.name)…",
-                                     subtitle: snippet.content.split(separator: "\n").first.map(String.init),
+            actions.append(AppAction(id: "snippet:\(snippet.id)", title: "Run \(snippet.name)…".masked,
+                                     subtitle: snippet.content.split(separator: "\n").first.map { String($0).masked },
                                      symbol: "play", glyph: "snippets", keywords: "snippet \(snippet.tags ?? "")", space: .developer) {
                 SnippetRun.present(snippet)
             })

@@ -52,6 +52,11 @@ public enum LeftoverScanner {
         "mac", "macos", "main", "nightly", "osx", "preview", "pro", "stable", "studio",
     ]
 
+    /// What a part of an app is called, not the app.
+    static let vague: Set<String> = [
+        "core", "daemon", "nightlyunofficial", "preferences", "prefs", "service", "settings", "test", "tests", "uitests", "updatetest", "web",
+    ]
+
     /// Apple's own folders in Application Support that no framework or
     /// launch job is named after, and runtimes other apps embed.
     static let notProducts = [
@@ -114,9 +119,12 @@ public enum LeftoverScanner {
     }
 
     /// A readable name: the product part of the id, unless it's generic.
-    static func name(of id: String) -> String {
+    public static func name(of id: String) -> String {
         let parts = id.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-        let part = parts.reversed().first { !generic.contains($0.lowercased()) && !$0.allSatisfy(\.isNumber) } ?? parts.last ?? id
+        let telling = parts.filter { !generic.contains($0.lowercased()) && !$0.allSatisfy(\.isNumber) }
+        // `net.spectrasonics.V6` is Spectrasonics; never the `net`.
+        let clear = parts.dropFirst().last { telling.contains($0) && $0.count > 2 && !vague.contains($0.lowercased()) }
+        let part = clear ?? telling.last ?? parts.last ?? id
         guard let first = part.first else { return "" }
         return first.uppercased() + part.dropFirst()
     }

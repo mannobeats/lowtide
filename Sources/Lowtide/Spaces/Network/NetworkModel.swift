@@ -33,7 +33,6 @@ final class NetworkModel {
     private(set) var link = NetLink()
     private(set) var home = HomeLocation.current()
     private(set) var briefings: [Briefing] = []
-    private(set) var shiftStatus = NightShift.Status(away: false, since: nil, idleSeconds: 0)
     private(set) var capturePending = false
 
     /// Beep on alerts and notices while the Live page is open.
@@ -50,6 +49,8 @@ final class NetworkModel {
     var sideHidden: Bool = UserDefaults.standard.bool(forKey: "network.sideHidden") {
         didSet { UserDefaults.standard.set(sideHidden, forKey: "network.sideHidden") }
     }
+    /// What was listening when Localhost last looked, so the page opens full.
+    var services: [LocalService]?
     /// Map or Connections, as the person left it.
     var liveView: LiveView = LiveView(rawValue: UserDefaults.standard.string(forKey: "network.liveView") ?? "") ?? .map {
         didSet { UserDefaults.standard.set(liveView.rawValue, forKey: "network.liveView") }
@@ -61,6 +62,7 @@ final class NetworkModel {
     /// The newest event already announced; nil until the first snapshot
     /// (events from before the app opened aren't news).
     private var lastAnnounced: Int?
+    @ObservationIgnored private var refreshedAt: Millis = 0
 
     // MARK: Home's summary
 
@@ -112,22 +114,32 @@ final class NetworkModel {
         NightShift.shared.start()
         tasks.append(Task { [weak self] in
             guard let stream = self?.engine.updates() else { return }
-            for await _ in stream {
-                await self?.refresh()
-            }
+            for await _ in stream { await self?.sampled() }
         })
         tasks.append(Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshLink()
-                try? await Task.sleep(for: .seconds(30))
-            }
+            await self?.refreshLink()
+            for await _ in NetLinkReader.changes() { await self?.refreshLink() }
         })
+        // Back in view: what the pages show can be a minute old.
         tasks.append(Task { [weak self] in
-            while !Task.isCancelled {
-                self?.refreshBriefings()
-                try? await Task.sleep(for: .seconds(15))
+            for await _ in NotificationCenter.default.notifications(named: NSWindow.didChangeOcclusionStateNotification).map({ _ in () }) {
+                guard let self, self.refreshedAt < .now - 5_000, WindowVisibility.shared.mainVisible else { continue }
+                await self.refresh()
             }
         })
+        refreshBriefings()
+    }
+
+    /// A new snapshot. Out of sight, only alerts matter: the lists behind the
+    /// pages are rebuilt once a minute for the menu bar and Home, once there
+    /// is something in them.
+    private func sampled() async {
+        if WindowVisibility.shared.mainVisible || !overview.ready || refreshedAt < .now - 60_000 {
+            await refresh()
+        } else {
+            notifyAlerts(engine.alerts(after: lastAnnounced ?? 0), newest: engine.lastEventID)
+        }
+        refreshBriefings()
     }
 
     func stop() {
@@ -141,6 +153,7 @@ final class NetworkModel {
     func watch() { engine.demand() }
 
     func refresh() async {
+        refreshedAt = .now
         let engine = engine
         let (overview, timeline) = await Task.detached(priority: .userInitiated) {
             (engine.overview(), engine.timeline())
@@ -148,17 +161,20 @@ final class NetworkModel {
         self.overview = overview
         self.timeline = timeline
         publish()
-        notifyAlerts()
+        notifyAlerts(overview.events, newest: overview.events.first?.id ?? 0)
     }
 
     private func refreshLink() async {
-        link = await NetLinkReader.read()
+        let now = await Task.detached { NetLinkReader.read() }.value
+        guard now != link else { return }
+        link = now
         publish()
     }
 
     func refreshBriefings() {
-        briefings = NightShift.shared.briefings
-        shiftStatus = NightShift.shared.status
+        let now = NightShift.shared.briefings
+        guard now != briefings else { return }
+        briefings = now
         if unseenBriefing != nil { SidebarBadges.shared.dots.insert(.overnight) } else { SidebarBadges.shared.dots.remove(.overnight) }
     }
 
@@ -236,13 +252,12 @@ final class NetworkModel {
 
     /// New events: a beep while the Live page is open (when the sound is
     /// on), macOS notifications for alerts while the window is hidden.
-    private func notifyAlerts() {
-        let newest = overview.events.first?.id ?? 0
+    private func notifyAlerts(_ events: [NetEvent], newest: Int) {
         guard let last = lastAnnounced else {
             lastAnnounced = newest
             return
         }
-        let fresh = overview.events.filter { $0.id > last }
+        let fresh = events.filter { $0.id > last }
         lastAnnounced = max(last, newest)
         guard !fresh.isEmpty else { return }
         if ping, AppModel.shared.page == .networkLive, NSApp.isActive {
@@ -263,13 +278,13 @@ enum CaptureAccessHook {
     static var helper: (@MainActor () async -> Bool)?
 }
 
-/// A view that shows network data keeps the monitor sampling every few
-/// seconds while it's on screen (otherwise every ten).
+/// A view that shows network data keeps the monitor sampling every two
+/// seconds while it can be seen (otherwise every ten).
 struct WatchesNetwork: ViewModifier {
     func body(content: Content) -> some View {
         content.task {
             while !Task.isCancelled {
-                NetworkModel.shared.watch()
+                if WindowVisibility.shared.mainVisible { NetworkModel.shared.watch() }
                 try? await Task.sleep(for: .seconds(2))
             }
         }

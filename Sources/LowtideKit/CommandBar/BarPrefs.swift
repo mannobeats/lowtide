@@ -92,7 +92,7 @@ public enum SkinTone: String, Codable, CaseIterable, Sendable {
 public struct BarPrefs: Codable, Equatable, Sendable {
     /// stableKey → the person's own name for a row.
     public var aliases: [String: String] = [:]
-    /// Colours picked from the screen, newest first (max 16).
+    /// Colors picked from the screen, newest first (max 16).
     public var colors: [String] = []
     /// Opens as just the field; results appear while typing.
     public var compact = false

@@ -27,8 +27,10 @@ enum Output {
 enum Log {
     private static let queue = DispatchQueue(label: "voice.log", qos: .utility)
     private static let limit = 2_000_000
-    static let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Lowtide/voice.ndjson")
+    /// `LOWTIDE_HOME` moves it with the app's other files (tests, snapshots).
+    static let url = ProcessInfo.processInfo.environment["LOWTIDE_HOME"]
+        .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("logs/voice.ndjson") }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Lowtide/voice.ndjson")
     private static var handle: FileHandle?
 
     static func event(_ name: String, _ fields: [String: Any] = [:]) {
@@ -49,7 +51,7 @@ enum Log {
             _ = try? handle?.seekToEnd()
         }
         guard let handle else { return }
-        handle.write(data)
+        try? handle.write(contentsOf: data)
         // One older file is kept beside it.
         if let size = try? handle.offset(), size > limit {
             try? handle.close()

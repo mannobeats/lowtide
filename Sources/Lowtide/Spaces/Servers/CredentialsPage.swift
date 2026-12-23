@@ -5,20 +5,23 @@ import SwiftUI
 /// Developer › Credentials: SSH keys and passwords, used by many hosts.
 /// Secrets stay in the Keychain.
 struct CredentialsPage: View {
-    @Environment(\.palette) private var palette
     private var remote = RemoteStore.shared
     @State private var adding = false
     @State private var deploying: Identity?
     @State private var confirm: ConfirmRequest?
+    @State private var selection = RowSelection()
+    @FocusState private var focused: Bool
+
+    private var identities: [Identity] { remote.snapshot.identities }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageHeader("Credentials", description: remote.snapshot.identities.isEmpty ? nil
-                       : "\(LowtideKitFormat.count(remote.snapshot.identities.count, "credential")) · secrets stay in the Keychain") {
-                EmptyView()
-            } action: {
-                Button { adding = true } label: { Label("Add credential", systemImage: "plus") }.buttonStyle(.primary)
-            }
+            PageHeader("Credentials", description: identities.isEmpty ? nil
+                       : "\(LowtideKitFormat.count(identities.count, "credential")), secrets in the Keychain", action: {
+                if !identities.isEmpty {
+                    Button { adding = true } label: { Label("Add credential", systemImage: "plus") }.buttonStyle(.primary)
+                }
+            })
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task { await remote.load() }
@@ -29,47 +32,49 @@ struct CredentialsPage: View {
 
     @ViewBuilder private var content: some View {
         if !remote.loaded {
-            ScanningState(title: "Loading credentials")
+            DevList { SkeletonRows(count: 3, rowHeight: 56).card() }
         } else if let error = remote.error {
             ErrorState(message: error) { Task { await remote.load() } }
-        } else if remote.snapshot.identities.isEmpty {
-            VStack(spacing: Space.lg) {
-                HeroArt("developer", size: 80)
-                EmptyState("No credentials yet", symbol: "key",
-                           message: "Save an SSH key or password once and use it on many hosts. Secrets stay in the Keychain.") {
-                    Button("Add credential") { adding = true }.buttonStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+        } else if identities.isEmpty {
+            EmptyState("No credentials yet", art: "developer", message: "One key or password for many hosts, kept in the Keychain.") {
+                Button("Add credential") { adding = true }.buttonStyle(.primary)
             }
         } else {
-            ScrollView {
+            let resolution = remote.resolution
+            let users = Dictionary(grouping: resolution.hosts) { resolution.identity(for: $0)?.id ?? "" }
+            let order = identities.map(\.id)
+            DevList {
                 VStack(spacing: 0) {
-                    ForEach(Array(remote.snapshot.identities.enumerated()), id: \.element.id) { index, identity in
+                    ForEach(Array(identities.enumerated()), id: \.element.id) { index, identity in
                         if index > 0 { Hairline(inset: 60) }
-                        IdentityRow(identity: identity, onDeploy: { deploying = identity },
+                        IdentityRow(identity: identity, users: users[identity.id] ?? [], selected: selection.ids.contains(identity.id),
+                                    onClick: {
+                                        selection.click(identity.id, in: order, [])
+                                        focused = true
+                                    },
+                                    onDeploy: { deploying = identity },
                                     onRemove: { ask(remove: identity, files: false) },
                                     onRemoveFiles: { ask(remove: identity, files: true) })
                     }
                 }
+                .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
                 .card()
-                .padding(.horizontal, Space.page + 4)
-                .padding(.bottom, Space.page * 2)
-                .frame(maxWidth: 1180)
-                .frame(maxWidth: .infinity)
             }
-            .scrollContentBackground(.hidden)
+            .rowKeys($selection, order: order, focus: $focused) {
+                if let identity = identities.first(where: { selection.ids.contains($0.id) }) { ask(remove: identity, files: false) }
+            }
         }
     }
 
     private func ask(remove identity: Identity, files: Bool) {
         let path = identity.keyPath.map { Paths.tilde(SSHCommand.expandHome($0)) } ?? ""
         confirm = files
-            ? ConfirmRequest(title: "Move the SSH key to the Trash?",
-                             message: "Remove “\(identity.name)” and move \(path) and its public key to the Trash? Hosts that use it will need another way in.",
+            ? ConfirmRequest(title: "Move “\(identity.name)” to the Trash?",
+                             message: "\(path) and its public key. Hosts that use it need another way in.",
                              confirm: "Move to Trash") { Task { await RemoteStore.shared.delete(identity, files: true) } }
-            : ConfirmRequest(title: "Remove credential?",
-                             message: "Remove “\(identity.name)” from Lowtide? Its saved secret leaves the Keychain\(identity.keyPath == nil ? "" : "; the key files stay in \(path)").",
-                             confirm: "Remove Credential") { Task { await RemoteStore.shared.delete(identity, files: false) } }
+            : ConfirmRequest(title: "Remove “\(identity.name)”?",
+                             message: identity.keyPath == nil ? "Its password leaves the Keychain." : "Its passphrase leaves the Keychain. The key file stays.",
+                             confirm: "Remove") { Task { await RemoteStore.shared.delete(identity, files: false) } }
     }
 }
 
@@ -77,73 +82,87 @@ private struct IdentityRow: View {
     @Environment(\.palette) private var palette
     @State private var hovering = false
     let identity: Identity
+    let users: [RemoteHost]
+    let selected: Bool
+    let onClick: () -> Void
     let onDeploy: () -> Void
     let onRemove: () -> Void
     let onRemoveFiles: () -> Void
 
-    var users: Int {
-        let resolution = RemoteStore.shared.resolution
-        return resolution.hosts.filter { resolution.identity(for: $0)?.id == identity.id }.count
+    /// What it is, from the key itself.
+    private var kind: String {
+        guard identity.kind == .sshKey else { return "Password" }
+        return switch identity.publicKey?.split(separator: " ").first {
+        case "ssh-ed25519"?: "Ed25519"
+        case "ssh-rsa"?: "RSA"
+        case let type? where type.hasPrefix("ecdsa"): "ECDSA"
+        case let type? where type.hasPrefix("sk-"): "Security key"
+        default: "SSH key"
+        }
     }
 
     var body: some View {
         HStack(spacing: Space.md) {
-            DevGlyphTile("credentials")
+            Image(systemName: identity.kind == .sshKey ? "key.fill" : "ellipsis.rectangle.fill")
+                .font(.system(size: 13)).foregroundStyle(palette.ink2.color)
+                .frame(width: 32, height: 32)
+                .background(palette.fill.color, in: .rect(cornerRadius: Radius.md, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Space.sm) {
-                    Text(identity.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    if identity.hasPassphrase { Badge("Passphrase") }
+                    Text(identity.name.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    if identity.hasPassphrase {
+                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(palette.ink4.color).help("Has a passphrase")
+                    }
                 }
                 HStack(spacing: 0) {
-                    if identity.kind == .sshKey {
-                        Sensitive(text: identity.keyPath.map { Paths.tilde(SSHCommand.expandHome($0)) } ?? "No key file", font: .mono(.xxs))
-                    } else {
-                        Text("Password").font(.ui(.xs))
-                    }
+                    Text(kind)
                     if let user = identity.username, !user.isEmpty {
-                        Text(" · ").font(.ui(.xs))
-                        Sensitive(text: user, font: .mono(.xxs))
+                        Text(" · ")
+                        Sensitive(text: user, font: .ui(.xs))
+                    }
+                    if let path = identity.keyPath {
+                        Text(" · ")
+                        Sensitive(text: Paths.tilde(SSHCommand.expandHome(path)), font: .mono(.xxs))
                     }
                 }
-                .foregroundStyle(palette.ink3.color)
-                .lineLimit(1)
+                .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.md)
             if hovering {
-                HStack(spacing: Space.xs) {
-                    if identity.kind == .sshKey, identity.publicKey != nil {
-                        IconButton("server.rack", help: "Manage key on a host", action: onDeploy)
-                    }
-                    IconButton("trash", help: "Remove", action: onRemove)
+                if identity.publicKey != nil {
+                    IconButton("doc.on.doc", help: "Copy public key", action: copy)
+                    IconButton("server.rack", help: "Install on a host", action: onDeploy)
                 }
+                IconMenu("ellipsis", help: "More") { items }
+            } else if users.isEmpty {
+                Text("Not used").font(.ui(.xs)).foregroundStyle(palette.ink4.color)
             } else {
-                let count = users
-                Text(count == 0 ? "Not used" : "Used by \(LowtideKitFormat.count(count, "host"))")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink4.color)
+                HostStack(hosts: users)
             }
         }
         .padding(.horizontal, Space.lg)
-        .frame(minHeight: 54)
-        .background(hovering ? palette.hover.color : .clear)
-        .contentShape(.rect)
+        .frame(height: 56)
+        .modifier(RowGround(selected: selected, hovering: hovering))
         .onHover { hovering = $0 }
-        .contextMenu {
-            Button("Manage Key on a Host…", action: onDeploy).disabled(identity.keyPath == nil || identity.publicKey == nil)
-            Button(identity.publicKey == nil ? "Copy ID" : "Copy Public Key") {
-                Files.copy(identity.publicKey ?? identity.id)
-                Toasts.shared.show(identity.publicKey == nil ? "Copied the ID" : "Copied the public key")
-            }
-            if let path = identity.keyPath {
-                Button("Show in Finder") {
-                    Files.reveal([SSHCommand.expandHome(path)])
-                }
-            }
-            Divider()
-            Button("Remove from Lowtide…", role: .destructive, action: onRemove)
-            if identity.kind == .sshKey, identity.keyPath != nil {
-                Button("Move Key Files to the Trash…", role: .destructive, action: onRemoveFiles)
-            }
+        .simultaneousGesture(TapGesture().onEnded(onClick))
+        .contextMenu { items }
+    }
+
+    private func copy() {
+        guard let key = identity.publicKey else { return }
+        Files.copy(key)
+        Toasts.shared.show("Copied the public key")
+    }
+
+    @ViewBuilder private var items: some View {
+        if identity.publicKey != nil {
+            Button("Copy Public Key", action: copy)
+            if identity.keyPath != nil { Button("Install or Remove on a Host…", action: onDeploy) }
         }
+        if let path = identity.keyPath { Button("Show in Finder") { Files.reveal([SSHCommand.expandHome(path)]) } }
+        Divider()
+        Button("Remove…", role: .destructive, action: onRemove)
+        if identity.keyPath != nil { Button("Move Key Files to the Trash…", role: .destructive, action: onRemoveFiles) }
     }
 }
 
@@ -152,7 +171,6 @@ private struct IdentityRow: View {
 private struct IdentitySheet: View {
     enum Mode: Hashable { case generate, existing, password }
 
-    @Environment(\.palette) private var palette
     @State private var mode: Mode = .generate
     @State private var keyType: SSHKeys.KeyType = .ed25519
     @State private var name = ""
@@ -165,19 +183,19 @@ private struct IdentitySheet: View {
     let close: () -> Void
 
     var body: some View {
-        DevSheet("Add credential", description: "Generate a secure key, use one from ~/.ssh, or save a password in the Keychain.") {
-            Segmented($mode, [(.generate, "Generate key"), (.existing, "Existing key"), (.password, "Password")])
+        DevSheet("Add credential") {
+            Segmented($mode, [(.generate, "New key"), (.existing, "Existing key"), (.password, "Password")])
             HStack(alignment: .top, spacing: Space.sm) {
                 DevField("Name") { TextField("production-api", text: $name).devField() }
-                DevField("Default username") { TextField("root", text: $username).devField() }
+                DevField("User (optional)") { TextField("root", text: $username).devField() }
             }
             switch mode {
             case .generate:
-                DevField("Key algorithm", hint: "Ed25519 is the best default. RSA 4096 is there for older servers.") {
+                DevField("Type", hint: keyType == .rsa ? "For older servers" : nil) {
                     Segmented($keyType, [(.ed25519, "Ed25519"), (.ecdsa, "ECDSA"), (.rsa, "RSA 4096")])
                 }
-                DevField("Passphrase (optional)", hint: "The key is written to ~/.ssh, private to you. The passphrase also goes to the Keychain.") {
-                    SecureField("Recommended for production keys", text: $secret).devField()
+                DevField("Passphrase (optional)", hint: "The key goes to ~/.ssh, the passphrase to the Keychain") {
+                    SecureField("", text: $secret).devField()
                 }
             case .existing:
                 if !found.isEmpty {
@@ -186,28 +204,28 @@ private struct IdentitySheet: View {
                             Text("Choose a key…").tag("")
                             ForEach(found) { key in Text(key.name).tag(key.path) }
                         }
-                        .labelsHidden()
+                        .devPicker()
                     }
                 }
-                DevField("Private key", hint: "An absolute path or one starting with ~/.") {
+                DevField("Private key") {
                     HStack(spacing: Space.sm) {
                         TextField("~/.ssh/id_ed25519", text: $keyPath).devField().font(.mono(.sm))
                         Button("Choose…", action: choose).buttonStyle(.secondary)
                     }
                 }
-                DevField("Passphrase (optional)", hint: "Kept in the Keychain, never in the vault.") {
+                DevField("Passphrase (optional)", hint: "Kept in the Keychain") {
                     SecureField("", text: $secret).devField()
                 }
             case .password:
-                DevField("Password", hint: "Kept in the Keychain, never in the vault.") {
+                DevField("Password", hint: "Kept in the Keychain") {
                     SecureField("", text: $secret).devField()
                 }
             }
-            if let problem { Text(problem).font(.ui(.xs)).foregroundStyle(palette.bad.color) }
+            if let problem { DevProblem(problem) }
         } footer: {
             if working { ProgressView().controlSize(.small) }
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-            Button(mode == .generate ? "Generate and save" : "Save credential", action: save)
+            Button(mode == .generate ? "Create key" : "Save", action: save)
                 .buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(working)
         }
         .onChange(of: mode) { _, _ in problem = nil }
@@ -230,9 +248,9 @@ private struct IdentitySheet: View {
 
     private func save() {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { problem = "Give the credential a name."; return }
-        if mode == .password, secret.isEmpty { problem = "Enter the password."; return }
-        if mode == .existing, keyPath.trimmingCharacters(in: .whitespaces).isEmpty { problem = "Choose an SSH key."; return }
+        guard !trimmed.isEmpty else { problem = "Give it a name"; return }
+        if mode == .password, secret.isEmpty { problem = "Enter the password"; return }
+        if mode == .existing, keyPath.trimmingCharacters(in: .whitespaces).isEmpty { problem = "Choose a key"; return }
         working = true
         problem = nil
         let user = username.trimmingCharacters(in: .whitespaces)
@@ -286,32 +304,29 @@ private struct KeyDeploymentSheet: View {
     }
 
     var body: some View {
-        DevSheet("Manage key on a host", description: "Add this public key to a server, or take it off. It runs in a terminal tab so you can watch it.") {
-            DevField("Public key") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(identity.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                    Text(identity.publicKey ?? "").font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                }
-                .padding(Space.md)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
+        DevSheet("Key on a host", description: "Runs in a terminal tab.") {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(identity.name.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+                Text(identity.publicKey ?? "").font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).privacyBlur()
             }
-            DevField("Operation") { Segmented($install, [(true, "Install"), (false, "Remove")]) }
-            DevField("Host", hint: install ? "Adds the key once, without duplicates." : "Removes only this exact key from authorized_keys.") {
+            .padding(Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.fill.color, in: .rect(cornerRadius: Radius.lg, style: .continuous))
+            Segmented($install, [(true, "Install"), (false, "Remove")])
+            DevField("Host") {
                 Picker("Host", selection: $hostID) {
-                    Text("Choose a saved host…").tag(String?.none)
-                    ForEach(remote.snapshot.hosts) { host in Text("\(host.name) · \(host.username)@\(host.hostname)").tag(Optional(host.id)) }
+                    Text("Choose…").tag(String?.none)
+                    ForEach(remote.snapshot.hosts) { host in Text("\(host.name) · \(host.username)@\(host.hostname)".masked).tag(Optional(host.id)) }
                 }
-                .labelsHidden()
+                .devPicker()
             }
         } footer: {
             Button("Cancel", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
             Button(install ? "Install key" : "Remove key") {
                 if install { run() } else {
-                    confirm = ConfirmRequest(title: "Revoke SSH access?",
-                                             message: "Remove “\(identity.name)” from the host's authorized_keys? Keep another working way in.",
-                                             confirm: "Remove Key from Host") { run() }
+                    confirm = ConfirmRequest(title: "Remove “\(identity.name)” from the host?",
+                                             message: "Make sure you have another way in.", confirm: "Remove") { run() }
                 }
             }
             .buttonStyle(install ? .primary : .destructive)
@@ -329,7 +344,6 @@ private struct KeyDeploymentSheet: View {
             let args = install ? try SSHCommand.installKey(endpoint, publicKey: key) : try SSHCommand.removeKey(endpoint, publicKey: key)
             SessionStore.shared.openSSH(host, title: "\(install ? "Install" : "Remove") key · \(host.name)", args: args, oneShot: true)
             AppModel.shared.open(.sessions)
-            Toasts.shared.show("Opened in a terminal tab so you can check it")
             close()
         } catch {
             Toasts.shared.failure("Couldn't \(install ? "install" : "remove") the key", error)

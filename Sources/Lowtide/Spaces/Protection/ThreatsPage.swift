@@ -1,202 +1,161 @@
 import LowtideKit
 import SwiftUI
 
-/// Every threat in one place: apps the network monitor scores as
-/// suspicious, breaks from an app's normal and odd domain lookups (when
-/// the network space is wired), and what Protection found on this Mac.
+/// Every threat in one place: what Protection found on this Mac, apps the
+/// network monitor scores as suspicious, breaks from an app's normal and
+/// odd domain lookups (when the network space is wired).
 struct ThreatsPage: View {
     @Environment(\.palette) private var palette
     private var model = ProtectionModel.shared
 
     var body: some View {
         let network = model.network ?? []
-        let apps = network.filter { $0.kind == .app && $0.score > 0 }.sorted { $0.score > $1.score }
+        let apps = network.filter { $0.kind == .app && $0.score > 0 }.sorted { ($0.score, $1.title) > ($1.score, $0.title) }
+        let flagged = apps.filter(\.flagged), low = apps.filter { !$0.flagged }
         let events = network.filter { $0.kind == .event }
         let domains = network.filter { $0.kind == .domain }
         let local = model.local
-        VStack(spacing: 0) {
-            PageHeader("Threats", description: description(apps: apps, domains: domains, local: local))
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.xl) {
-                    if model.networkWired, model.network == nil {
-                        ScanningState(title: "Scoring every app that talks…").frame(minHeight: 200)
-                    } else if apps.isEmpty, domains.isEmpty, local.isEmpty {
-                        EmptyState("All clear", symbol: "checkmark.shield",
-                                   message: model.networkWired
-                                    ? "Every app on the network is signed by a known developer and behaving normally, and nothing on this Mac needs a look."
-                                    : "No install alerts, decoy reads, exposed keys or broken start-up items on this Mac.")
-                            .frame(minHeight: 280)
-                    }
-                    if !local.isEmpty {
-                        Pane("On this Mac", subtitle: LowtideFormat.count(local.count, "finding")) {
-                            RowStack(items: local) { LocalRow(finding: $0) }
-                        }
-                    }
-                    if !apps.isEmpty {
-                        Pane("Apps by suspicion", subtitle: LowtideFormat.count(apps.count, "app")) {
-                            RowStack(items: apps) { SuspectRow(app: $0) }
-                        }
-                    }
-                    if !events.isEmpty {
-                        Pane("Breaks from normal", subtitle: "Last hour") {
-                            RowStack(items: events) { event in
-                                TimedRow(at: event.at, text: event.title, tone: event.severity == .alert ? .bad : nil)
-                            }
-                        }
-                    }
-                    if !domains.isEmpty {
-                        Pane("Odd domain lookups") {
-                            RowStack(items: domains) { record in
-                                TimedRow(at: record.at, text: record.title, mono: true, trailing: record.detail)
-                            }
-                        }
-                    }
-                    if model.networkWired { HowTheScoreWorks() }
+        let reading = model.networkWired && model.network == nil
+        PageScaffold {
+            PageHero(title(needs: local.count + flagged.count, reading: reading),
+                     detail: detail(low: low.count, domains: domains.count, reading: reading), art: "protection") {
+                ScoreGuideButton()
+            }
+        } content: {
+            if !local.isEmpty {
+                Pane("On this Mac", subtitle: "\(local.count)") { RowStack(items: local) { NeedRow(finding: $0) } }
+            }
+            if !flagged.isEmpty {
+                Pane("Flagged apps", subtitle: "\(flagged.count)") { RowStack(items: flagged) { SuspectRow(app: $0) } }
+            }
+            if !low.isEmpty {
+                Pane("Low scores", subtitle: "\(low.count)") { RowStack(items: low) { SuspectRow(app: $0) } }
+            }
+            if reading { SkeletonRows(count: 5).card() }
+            if !events.isEmpty {
+                Pane("Breaks from normal", subtitle: "Last hour") {
+                    RowStack(items: events) { TimedRow(at: $0.at, text: $0.title, tone: $0.severity == .alert ? .bad : nil) }
                 }
-                .padding(.horizontal, Space.page + 4)
-                .padding(.top, Space.xs)
-                .padding(.bottom, Space.page * 2)
-                .frame(maxWidth: 1180, alignment: .leading)
-                .frame(maxWidth: .infinity)
+            }
+            if !domains.isEmpty {
+                Pane("Odd domain lookups", subtitle: "\(domains.count)") {
+                    RowStack(items: domains) { TimedRow(at: $0.at, text: $0.title, host: true, trailing: $0.detail) }
+                }
             }
         }
+        .animation(Motion.base, value: local.map(\.id))
         .task {
             await model.loadPermissions(full: false)
-            while !Task.isCancelled {
-                await model.reloadNetwork()
-                try? await Task.sleep(for: .seconds(5))
-            }
+            await LivePoll.run(every: .seconds(5)) { await model.reloadNetwork() }
         }
     }
 
-    private func description(apps: [ThreatFinding], domains: [ThreatFinding], local: [ThreatFinding]) -> String {
-        let here = local.isEmpty ? "nothing on this Mac" : "\(LowtideFormat.count(local.count, "finding")) on this Mac"
-        guard model.networkWired else {
-            return local.isEmpty ? "Nothing on this Mac needs a look" : "\(LowtideFormat.count(local.count, "finding")) on this Mac"
-        }
-        guard model.network != nil else { return "Scoring every app that talks…" }
-        let flagged = apps.filter { $0.score >= ThreatFinding.flag }.count
-        return "\(LowtideFormat.count(flagged, "app")) flagged · \(apps.count) worth a look · "
-            + "\(LowtideFormat.count(domains.count, "odd domain lookup")) · \(here)"
+    private func title(needs: Int, reading: Bool) -> String {
+        if needs > 0 { return "\(CountWords.word(needs)) \(needs == 1 ? "thing needs" : "things need") you" }
+        return reading ? "Scoring every app that talks…" : "Nothing suspicious"
+    }
+
+    private func detail(low: Int, domains: Int, reading: Bool) -> String? {
+        guard model.networkWired, !reading else { return nil }
+        let parts = [low > 0 ? "\(LowtideFormat.count(low, "app")) with a low score" : nil,
+                     domains > 0 ? LowtideFormat.count(domains, "odd lookup") : nil].compactMap { $0 }
+        return parts.isEmpty ? "Every app on the network is signed and behaving." : parts.joined(separator: " · ")
     }
 }
 
-/// An app the network scores: its score, each reason with its points, and
-/// one line of facts.
+/// A suspicion score as a bar: each reason a segment of its points, with a
+/// mark where flagging starts.
+struct ScoreBar: View {
+    @Environment(\.palette) private var palette
+    let app: ThreatFinding
+    var height: CGFloat = 5
+
+    var body: some View {
+        let tone = Self.tone(app.score)
+        GeometryReader { geo in
+            let scale = geo.size.width / 100
+            ZStack(alignment: .leading) {
+                Capsule().fill(palette.fill.color)
+                HStack(spacing: 1) {
+                    ForEach(Array(app.reasons.enumerated()), id: \.offset) { index, reason in
+                        Rectangle().fill((tone == .neutral ? palette.ink3 : tone.color(palette)).opacity(1 - Double(index % 4) * 0.18).color)
+                            .frame(width: max(CGFloat(reason.points) * scale - 1, 1))
+                    }
+                }
+                .frame(width: CGFloat(min(app.score, 100)) * scale, alignment: .leading)
+                .clipShape(.capsule)
+                Rectangle().fill(palette.lineStrong.color).frame(width: 1).offset(x: CGFloat(ThreatFinding.flag) * scale)
+            }
+        }
+        .frame(height: height)
+        .animation(Motion.base, value: app.score)
+        .accessibilityHidden(true)
+    }
+
+    static func tone(_ score: Int) -> Tone {
+        switch ThreatFinding.level(score) {
+        case .high: .bad
+        case .medium: .warn
+        default: .neutral
+        }
+    }
+}
+
+/// An app the network scores: its score as a bar, opening to the reasons,
+/// where it lives and what it does.
 private struct SuspectRow: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let app: ThreatFinding
 
     var body: some View {
-        let level = ThreatFinding.level(app.score)
-        HStack(alignment: .top, spacing: Space.md) {
-            if let bundle = app.appPath {
-                FileIcon(path: bundle, size: 32)
-            } else {
-                GlyphTile(glyph: "processes", quiet: true)
-            }
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(alignment: .top, spacing: Space.md) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(app.title).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                        if let detail = app.detail {
-                            Text(privacy ? "•••" : Paths.tilde(detail)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                                .lineLimit(1).truncationMode(.middle).help(detail)
-                        }
-                    }
-                    Spacer(minLength: Space.sm)
-                    Badge("\(level.rawValue.capitalized) · \(app.score)",
-                          tone: level == .high ? .bad : level == .medium ? .warn : .neutral)
-                        .help("Suspicion score \(app.score)")
+        let name = ProgramNames.title(app.title)
+        ExpandRow {
+            HStack(spacing: Space.md) {
+                if let bundle = app.appPath { FileIcon(path: bundle, size: 28) } else { GlyphTile(glyph: "processes", quiet: true).scaleEffect(0.875).frame(width: 28, height: 28) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(app.reasons.map(\.label).joined(separator: " · ").masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(app.reasons, id: \.label) { reason in
-                        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                            Text("+\(reason.points)").font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
-                                .frame(width: 30, alignment: .trailing)
-                            Text(reason.label).font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                        }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ScoreBar(app: app).frame(minWidth: 60, maxWidth: 180)
+                Text("\(app.score)").font(.ui(.sm, .medium)).monospacedDigit()
+                    .foregroundStyle((app.flagged ? ScoreBar.tone(app.score).color(palette) : palette.ink3).color)
+                    .frame(width: 28, alignment: .trailing)
+            }
+            .padding(.vertical, 5)
+        } detail: {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(app.reasons, id: \.label) { reason in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                        Text("+\(reason.points)").monospacedDigit().foregroundStyle(palette.ink3.color).frame(width: 28, alignment: .trailing)
+                        Text(reason.label.masked).foregroundStyle(palette.ink2.color)
                     }
                 }
-                if let summary = app.summary {
-                    Text(summary).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                }
             }
+            if let summary = app.summary { Text(summary).foregroundStyle(palette.ink3.color) }
+            if let path = app.path { PathLine(path: path) }
+            HStack(spacing: Space.sm) {
+                Button("Connections", action: showConnections)
+                Button("Packets") { showPackets("app:\(app.title)") }
+            }
+            .buttonStyle(.lowtide(.secondary, size: .small))
         }
-        .padding(.horizontal, Space.lg)
-        .padding(.vertical, Space.md)
         .contextMenu {
+            Button("Show Its Connections", action: showConnections)
+            Button("Show Its Packets") { showPackets("app:\(app.title)") }
             if let path = app.appPath ?? app.path {
+                Divider()
                 Button("Show in Finder") { FileActions.reveal(path) }
                 Button("Copy Path") { FileActions.copy(path) }
-                Divider()
-            }
-            Button("Show Its Connections") { AppModel.shared.open(.networkLive) }
-            Button("Show Its Packets") { AppModel.shared.open(.packets) }
-        }
-    }
-}
-
-/// Something Protection found on the Mac; opens where it can be dealt with.
-private struct LocalRow: View {
-    @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
-    @State private var hovering = false
-    let finding: ThreatFinding
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: Space.md) {
-                GlyphTile(glyph: glyph, tone: finding.severity == .alert ? .bad : .warn)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(finding.title).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    if let detail = finding.detail {
-                        Text(privacy && finding.kind != .install ? "•••" : detail)
-                            .font(finding.kind == .install ? .ui(.xs) : .mono(.xxs))
-                            .foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                Spacer(minLength: Space.md)
-                if let at = finding.at {
-                    Text(LowtideFormat.ago(at)).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle((hovering ? palette.ink3 : palette.ink4).color)
-            }
-            .padding(.horizontal, Space.lg)
-            .padding(.vertical, Space.sm + 2)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .background(hovering ? palette.hover.color : .clear)
-        .onHover { hovering = $0 }
-        .contextMenu {
-            if let path = finding.path {
-                Button("Show in Finder") { FileActions.reveal(path) }
-                Button("Copy Path") { FileActions.copy(FileActions.expand(path)) }
             }
         }
     }
 
-    private var glyph: String {
-        switch finding.kind {
-        case .install: "install-watch"
-        case .decoy: "decoys"
-        case .secret: "secrets"
-        case .startup: "login-items"
-        default: "threats"
-        }
-    }
-
-    private func open() {
-        switch finding.kind {
-        case .install: AppModel.shared.open(.installWatch)
-        case .decoy: ProtectionModel.shared.openSecrets(.decoys)
-        case .secret: ProtectionModel.shared.openSecrets(.exposed)
-        case .startup: AppModel.shared.open(.permissions)
-        default: break
-        }
+    private func showConnections() {
+        let network = NetworkModel.shared
+        network.connectionsQuery = app.title
+        network.liveView = .connections
+        AppModel.shared.show(.networkLive)
     }
 }
 
@@ -206,36 +165,54 @@ private struct TimedRow: View {
     let at: Date?
     let text: String
     var tone: Tone?
-    var mono = false
+    var host = false
     var trailing: String?
 
     var body: some View {
         HStack(spacing: Space.md) {
             Text(at?.timeOfDay ?? "").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
                 .frame(width: 64, alignment: .leading)
-            Text(text).font(mono ? .mono(.xs) : .ui(.sm))
-                .foregroundStyle((tone?.color(palette) ?? (mono ? palette.ink : palette.ink2)).color)
-                .lineLimit(1).textSelection(.enabled)
+            Group {
+                if host { Text(text).font(.mono(.xs)).privacyBlur() } else { Text(text.masked).font(.ui(.sm)) }
+            }
+            .foregroundStyle((tone?.color(palette) ?? (host ? palette.ink : palette.ink2)).color)
+            .lineLimit(1).textSelection(.enabled)
             Spacer(minLength: Space.sm)
-            if let trailing { Text(trailing).font(.ui(.xs)).foregroundStyle(palette.warn.color) }
+            if let trailing { Text(trailing.masked).font(.ui(.xs)).foregroundStyle(palette.warn.color) }
         }
         .padding(.horizontal, Space.lg)
         .frame(minHeight: 36)
+        .contextMenu { Button("Copy") { FileActions.copy(text, what: host ? "Name" : "Event") } }
     }
 }
 
-private struct HowTheScoreWorks: View {
+/// The signals and what each adds, a click away.
+private struct ScoreGuideButton: View {
     @Environment(\.palette) private var palette
+    @State private var open = false
+
+    static let signals: [(Int, String)] = [
+        (30, "No code signature"), (25, "Runs from a hidden or temporary folder"), (20, "Calls a server on a fixed timer"),
+        (15, "Uploads far more than it downloads"), (15, "Talks to over 60 hosts at once"), (15, "Ad-hoc signature"),
+        (10, "Accepts connections from the network"), (10, "Unusual ports"),
+    ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs + 2) {
-            Text("How the score works").font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color)
-            Text("No code signature (+30), running from a temporary, hidden or download folder without a known developer (+25), calling a server on a fixed timer (+20), uploading far more than downloading (+15), talking to over 60 hosts at once (+15), ad-hoc signing (+15), accepting connections from the network (+10) and unusual ports (+10). Apple's own software is trusted, and \(ThreatFinding.flag) or more is flagged in the menu bar.")
-            Text("Each signal alone is common in honest tools; together they say where to look first. Lowtide also remembers what's normal for each app (the countries it reaches, how much it usually uploads) and reports the first time something breaks that pattern.")
-        }
-        .font(.ui(.xs))
-        .foregroundStyle(palette.ink3.color)
-        .frame(maxWidth: 620, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
+        Button("How Scores Work") { open = true }
+            .buttonStyle(.lowtide(.secondary, size: .small))
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Self.signals, id: \.1) { points, label in
+                        HStack(spacing: Space.md) {
+                            Text("+\(points)").monospacedDigit().foregroundStyle(palette.ink3.color).frame(width: 28, alignment: .trailing)
+                            Text(label).foregroundStyle(palette.ink.color)
+                        }
+                    }
+                    Text("\(ThreatFinding.flag) and up is flagged. Apple's own software scores 0.")
+                        .foregroundStyle(palette.ink3.color).padding(.top, Space.xs)
+                }
+                .font(.ui(.sm))
+                .padding(Space.lg)
+            }
     }
 }

@@ -1,10 +1,12 @@
 import LowtideKit
 import SwiftUI
 
-/// Developer › Sessions: terminal tabs with split panes. With no sessions,
-/// a calm start with the last few saved hosts one click away.
+/// Developer › Sessions: terminal tabs with split panes, and one line under
+/// them about the pane in front. With no sessions, the places a person was
+/// last are one click away.
 struct SessionsPage: View {
     @Environment(\.palette) private var palette
+    @Environment(\.spaceHue) private var hue
     private var store = SessionStore.shared
 
     var body: some View {
@@ -14,14 +16,19 @@ struct SessionsPage: View {
             } else {
                 VStack(spacing: 0) {
                     TabStrip()
+                        .background(alignment: .top) {
+                            // The space's light falls on the strip; the terminal stays plain.
+                            LinearGradient(colors: [palette.place(hue).opacity(palette.dark ? 0.10 : 0.07).color, .clear],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                        .hairline(.bottom)
                     TerminalSplitArea()
-                        .padding(.horizontal, Space.xs)
-                        .padding(.bottom, Space.xs)
+                    if let session = store.focusedSession { ContextLine(session: session) }
                 }
-                .background(Color(nsColor: TerminalColors.current.background))
+                .background(SwiftUI.Color(nsColor: TerminalColors.current.background))
             }
         }
-        .onAppear { store.focusSoon() }
+        .onAppear { store.pageShown() }
         .task { if !store.remote.loaded { await store.remote.load() } }
     }
 }
@@ -29,34 +36,29 @@ struct SessionsPage: View {
 /// No sessions yet.
 private struct Launchpad: View {
     @Environment(\.palette) private var palette
+    @State private var folders: [CommandHistory.Place] = []
     private var remote = RemoteStore.shared
 
-    var recent: [RemoteHost] {
-        Array(remote.snapshot.hosts.sorted { ($0.lastConnectedAt ?? 0) > ($1.lastConnectedAt ?? 0) }.prefix(4))
+    private var hosts: [RemoteHost] {
+        Array(remote.snapshot.hosts.sorted { ($0.lastConnectedAt ?? 0) > ($1.lastConnectedAt ?? 0) }.prefix(5))
     }
 
     var body: some View {
+        let hosts = hosts
         ScrollView {
             VStack(spacing: Space.xl) {
-                HeroArt("developer", size: 96)
-                VStack(spacing: Space.xs) {
-                    Text("No sessions open").font(.title(.xl)).foregroundStyle(palette.ink.color)
-                    Text("Open a shell on this Mac, or connect to a server over SSH.")
-                        .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-                }
+                HeroArt("developer", size: 112)
+                Text("Where to?").font(.title(.xxl)).foregroundStyle(palette.ink.color)
                 HStack(spacing: Space.sm) {
-                    Button {
-                        SessionStore.shared.openLocal()
-                    } label: {
+                    Button { SessionStore.shared.openLocal() } label: {
                         HStack(spacing: 6) {
                             Text("New terminal")
                             Text("⌘T").opacity(0.7)
                         }
                     }
                     .buttonStyle(.primary)
-                    Button {
-                        QuickConnect.present()
-                    } label: {
+                    .keyboardShortcut(.defaultAction)
+                    Button { QuickConnect.present() } label: {
                         HStack(spacing: 6) {
                             Text("Quick connect")
                             Text("⇧⌘K").foregroundStyle(palette.ink3.color)
@@ -64,19 +66,18 @@ private struct Launchpad: View {
                     }
                     .buttonStyle(.secondary)
                 }
-                if !recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        GroupHeading("Recent hosts").padding(.horizontal, Space.xs)
-                        VStack(spacing: 0) {
-                            ForEach(Array(recent.enumerated()), id: \.element.id) { index, host in
-                                if index > 0 { Hairline() }
-                                RecentHostRow(host: host)
-                            }
+                if !folders.isEmpty || !hosts.isEmpty {
+                    HStack(alignment: .top, spacing: Space.lg) {
+                        if !folders.isEmpty {
+                            PlaceList("Recent folders", items: folders) { FolderRow(place: $0) }
                         }
-                        .card()
+                        if !hosts.isEmpty {
+                            PlaceList("Hosts", items: hosts) { HostRowButton(host: $0) }
+                        }
                     }
-                    .frame(width: 340)
+                    .frame(maxWidth: folders.isEmpty || hosts.isEmpty ? 380 : 720)
                     .padding(.top, Space.md)
+                    .transition(.opacity)
                 }
             }
             .padding(Space.xxl)
@@ -84,21 +85,55 @@ private struct Launchpad: View {
             .containerRelativeFrame(.vertical, alignment: .center) { length, _ in length }
         }
         .scrollContentBackground(.hidden)
+        .task {
+            let found = await CommandHistory.recentPlaces(limit: 5)
+            withAnimation(Motion.base) { folders = found }
+        }
     }
 }
 
-private struct RecentHostRow: View {
-    @Environment(\.palette) private var palette
-    @State private var hovering = false
-    let host: RemoteHost
+private struct PlaceList<Item: Identifiable, Row: View>: View {
+    let title: String
+    let items: [Item]
+    let row: (Item) -> Row
+
+    init(_ title: String, items: [Item], @ViewBuilder row: @escaping (Item) -> Row) {
+        self.title = title
+        self.items = items
+        self.row = row
+    }
 
     var body: some View {
-        Button { RemoteStore.shared.connect(host) } label: {
+        VStack(alignment: .leading, spacing: 6) {
+            GroupHeading(title).padding(.horizontal, Space.sm)
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Hairline(inset: 44) }
+                    row(item)
+                }
+            }
+            .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
+            .card()
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct PlaceRow<Icon: View, Detail: View>: View {
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+    let title: String
+    let action: () -> Void
+    @ViewBuilder var icon: Icon
+    @ViewBuilder var detail: Detail
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: Space.md) {
-                Text(host.name).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                icon.frame(width: 20)
+                Text(title.masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).layoutPriority(1).privacyBlur()
                 Spacer(minLength: Space.sm)
-                Sensitive(text: host.hostname, font: .mono(.xs))
-                    .foregroundStyle(palette.ink3.color).lineLimit(1).frame(maxWidth: 150, alignment: .trailing)
+                detail.foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.head)
             }
             .padding(.horizontal, Space.md)
             .frame(height: 40)
@@ -107,262 +142,45 @@ private struct RecentHostRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Connect to \(host.name)")
     }
 }
 
-// MARK: - Tab strip
-
-/// The tabs, the new-tab button right after them (as in Safari and
-/// Terminal), then one split button and a menu for the rest. Tabs drag to
-/// reorder; the empty stretch moves the window and a double-click there
-/// opens a tab, as in Safari.
-private struct TabStrip: View {
+private struct FolderRow: View {
     @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var store = SessionStore.shared
-    private var model = AppModel.shared
-    @State private var settingsOpen = false
-    @State private var stripWidth: CGFloat = 0
-    /// Each tab's place in the strip, for reordering by drag.
-    @State private var frames: [String: CGRect] = [:]
-    @State private var dragged: (id: String, grab: CGFloat)?
-    @State private var dragX: CGFloat = 0
+    let place: CommandHistory.Place
 
     var body: some View {
-        let roots = store.workspace.roots
-        HStack(spacing: Space.xs) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 2) {
-                    ForEach(Array(roots.enumerated()), id: \.element.id) { index, tab in
-                        if index > 0, !tab.pinned, roots[index - 1].pinned {
-                            Rectangle().fill(palette.lineStrong.color).frame(width: 1, height: 16).padding(.horizontal, Space.xs)
-                        }
-                        TabItem(tab: tab, active: tab.id == store.workspace.activeID,
-                                panes: store.workspace.panes(of: tab.id).count, lifted: dragged?.id == tab.id)
-                            .offset(x: offset(of: tab.id))
-                            .zIndex(dragged?.id == tab.id ? 1 : 0)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("tabs")) } action: { frames[tab.id] = $0 }
-                            .gesture(reorder(tab))
-                    }
-                    IconButton("plus", help: "New local terminal (⌘T)") { store.openLocal() }
-                    TitlebarArea(doubleClick: .run { SessionStore.shared.openLocal() })
-                        .frame(minWidth: Space.xl, maxWidth: .infinity)
-                }
-                .frame(minWidth: stripWidth, alignment: .leading)
-                .padding(.vertical, Space.xs)
-                .coordinateSpace(.named("tabs"))
-            }
-            .scrollIndicators(.never)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
-            IconButton("rectangle.split.2x1", help: "Split right (⌘D) · ⇧⌘D splits down") { store.split(axis: .row) }
-            IconMenu("ellipsis", help: "More") { menu }
-                .popover(isPresented: $settingsOpen, arrowEdge: .bottom) { TerminalSettingsPopover() }
+        PlaceRow(title: (place.path as NSString).lastPathComponent) {
+            SessionStore.shared.openLocal(cwd: place.path)
+        } icon: {
+            Image(systemName: "folder").font(.system(size: 13)).foregroundStyle(palette.ink3.color)
+        } detail: {
+            Text(Paths.tilde((place.path as NSString).deletingLastPathComponent).masked).font(.mono(.xxs)).privacyBlur()
         }
-        .padding(.horizontal, Space.sm)
-        .frame(height: 38)
-        .hairline(.bottom)
-    }
-
-    @ViewBuilder private var menu: some View {
-        let panes = store.workspace.activeID.map { store.workspace.panes(of: $0).count } ?? 0
-        Button("Quick Connect…") { QuickConnect.present() }.keyboardShortcut("k", modifiers: [.command, .shift])
-        Divider()
-        Button("Split Right") { store.split(axis: .row) }.keyboardShortcut("d")
-        Button("Split Down") { store.split(axis: .column) }.keyboardShortcut("d", modifiers: [.command, .shift])
-        Button(store.workspace.activeID.flatMap { store.workspace.zoomedPane(in: $0) } == nil ? "Zoom Pane" : "Restore Panes") {
-            store.toggleZoom()
-        }
-        .keyboardShortcut(.return, modifiers: [.command, .shift])
-        .disabled(panes < 2)
-        Button("Even Out Panes") { store.equalize() }.disabled(panes < 2)
-        Divider()
-        Button("Find in Scrollback…") { store.findOpen = true }.keyboardShortcut("f")
-        Divider()
-        Button(model.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { model.toggleSidebar() }
-            .keyboardShortcut("s", modifiers: [.command, .control])
-        Button((NSApp.keyWindow?.styleMask.contains(.fullScreen) ?? false) ? "Exit Full Screen" : "Enter Full Screen") {
-            NSApp.keyWindow?.toggleFullScreen(nil)
-        }
-        .keyboardShortcut(.return)
-        Divider()
-        Button("Terminal Settings…") { settingsOpen = true }
-    }
-
-    private func offset(of id: String) -> CGFloat {
-        guard let dragged, dragged.id == id, let frame = frames[id] else { return 0 }
-        return dragX - dragged.grab - frame.minX
-    }
-
-    /// Drag a tab along the strip: it follows the pointer and its
-    /// neighbours slide out of the way once the pointer passes their middle.
-    private func reorder(_ tab: TerminalTab) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .named("tabs"))
-            .onChanged { value in
-                if dragged == nil {
-                    guard let frame = frames[tab.id] else { return }
-                    dragged = (tab.id, value.startLocation.x - frame.minX)
-                    store.select(tab.id)
-                }
-                dragX = value.location.x
-                guard let own = frames[tab.id] else { return }
-                let x = value.location.x
-                let passed = store.workspace.roots.first { other in
-                    guard other.id != tab.id, other.pinned == tab.pinned, let frame = frames[other.id] else { return false }
-                    return frame.minX > own.minX ? x > frame.midX && x <= frame.maxX + 2
-                                                 : x < frame.midX && x >= frame.minX - 2
-                }
-                if let passed {
-                    withAnimation(reduceMotion ? nil : Motion.fast) { store.moveTab(tab.id, to: passed.id) }
-                }
-            }
-            .onEnded { _ in
-                withAnimation(reduceMotion ? nil : Motion.spring) { dragged = nil }
-                store.focusSoon()
-            }
-    }
-}
-
-/// A tab: its icon and name in the middle, the close button on the right
-/// (on hover, and always on the active tab).
-private struct TabItem: View {
-    @Environment(\.palette) private var palette
-    @State private var hovering = false
-    @State private var editing = false
-    @State private var draft = ""
-    @FocusState private var fieldFocused: Bool
-    let tab: TerminalTab
-    let active: Bool
-    let panes: Int
-    var lifted = false
-
-    private var store: SessionStore { SessionStore.shared }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Color.clear.frame(width: 18, height: 18)
-            HStack(spacing: 6) {
-                if tab.pinned {
-                    Image(systemName: "pin.fill").font(.system(size: 9)).rotationEffect(.degrees(45))
-                        .foregroundStyle(palette.ink3.color)
-                } else {
-                    NavIcon(tab.kind == .ssh ? "hosts" : "sessions", filled: active, size: 14)
-                        .foregroundStyle((active && !tab.closed ? palette.brand : palette.ink4).color)
-                }
-                if editing {
-                    TextField("Name", text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(.ui(.xs))
-                        .focused($fieldFocused)
-                        .onSubmit(commit)
-                        .onExitCommand { editing = false }
-                        .onChange(of: fieldFocused) { _, focused in if !focused { commit() } }
-                        .frame(minWidth: 60)
-                } else {
-                    Text(tab.title).font(.ui(.sm)).lineLimit(1).truncationMode(.middle)
-                }
-                if tab.closed, !editing {
-                    Text("Exited").font(.ui(.xxs)).foregroundStyle(palette.ink4.color)
-                }
-                if panes > 1, !editing {
-                    Text("×\(panes)").font(.ui(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
-                        .help("\(panes) panes")
-                }
-            }
-            .frame(maxWidth: .infinity)
-            CloseButton { store.close(tab.id) }
-                .opacity(hovering || active ? 1 : 0)
-                .allowsHitTesting(hovering || active)
-        }
-        .foregroundStyle((active ? palette.ink : tab.closed ? palette.ink4 : hovering ? palette.ink2 : palette.ink3).color)
-        .padding(.horizontal, Space.xs)
-        .frame(minWidth: tab.pinned ? 0 : 120, maxWidth: tab.pinned ? 160 : 220)
-        .frame(height: 28)
-        .background((active ? palette.fill : hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color,
-                    in: .rect(cornerRadius: Radius.md))
-        .overlay {
-            if active { RoundedRectangle(cornerRadius: Radius.md).strokeBorder(palette.line.color) }
-        }
-        .shadow(color: .black.opacity(lifted ? 0.25 : 0), radius: 6, y: 2)
-        .contentShape(.rect)
-        // Both taps are simultaneous so a single click selects at once
-        // instead of waiting to see whether a second one follows.
-        .simultaneousGesture(TapGesture().onEnded { store.select(tab.id) })
-        .simultaneousGesture(TapGesture(count: 2).onEnded { startRename() })
-        .onHover { hovering = $0 }
-        .animation(Motion.fast, value: hovering)
-        .help(tab.title)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: "Close") { store.close(tab.id) }
+        .help("Open a terminal here")
         .contextMenu {
-            Button("Rename") { startRename() }
-            Button("Duplicate") { store.duplicate(tab.id) }.disabled(tab.oneShot)
-            Button(tab.pinned ? "Unpin" : "Pin Tab") { store.togglePin(tab.id) }.disabled(tab.oneShot)
-            Divider()
-            Button("Close Others") { store.closeOthers(tab.id) }
-            Button("Close Tab", role: .destructive) { store.close(tab.id) }
+            Button("Open Terminal") { SessionStore.shared.openLocal(cwd: place.path) }
+            Button("Show in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: place.path)) }
+            Button("Copy Path") { Files.copy(place.path) }
         }
-    }
-
-    private func startRename() {
-        draft = tab.title
-        editing = true
-        fieldFocused = true
-    }
-
-    private func commit() {
-        guard editing else { return }
-        editing = false
-        store.rename(tab.id, to: draft)
-        store.focusSoon()
     }
 }
 
-private struct CloseButton: View {
-    @Environment(\.palette) private var palette
-    @State private var hovering = false
-    let action: () -> Void
+private struct HostRowButton: View {
+    let host: RemoteHost
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
-                .foregroundStyle((hovering ? palette.ink : palette.ink3).color)
-                .frame(width: 18, height: 18)
-                .background(hovering ? palette.hover.color : .clear, in: .rect(cornerRadius: Radius.sm))
-                .contentShape(.rect)
+        PlaceRow(title: host.name) {
+            RemoteStore.shared.connect(host)
+        } icon: {
+            HostDot(host: host)
+        } detail: {
+            Sensitive(text: host.hostname, font: .mono(.xxs))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help("Close tab (⌘W)")
-        .accessibilityLabel("Close tab")
-    }
-}
-
-/// Font size, cursor and behaviour, changed live.
-private struct TerminalSettingsPopover: View {
-    @Bindable private var settings = TerminalSettings.shared
-
-    var body: some View {
-        Form {
-            LabeledContent("Text size") {
-                HStack(spacing: Space.sm) {
-                    Text("\(Int(settings.fontSize)) pt").monospacedDigit()
-                    Stepper("Text size", value: $settings.fontSize, in: TerminalSettings.fontRange, step: 1).labelsHidden()
-                }
-            }
-            Picker("Cursor", selection: $settings.cursor) {
-                Text("Bar").tag(TerminalSettings.Cursor.bar)
-                Text("Block").tag(TerminalSettings.Cursor.block)
-                Text("Underline").tag(TerminalSettings.Cursor.underline)
-            }
-            Toggle("Blinking cursor", isOn: $settings.cursorBlink)
-            Toggle("Copy text when selected", isOn: $settings.copyOnSelect)
-            Toggle("Suggest commands as I type", isOn: $settings.autocomplete)
-            Toggle("Use Option as Meta", isOn: $settings.optionAsMeta)
+        .help("Connect")
+        .contextMenu {
+            Button("Connect") { RemoteStore.shared.connect(host) }
+            Button("Copy Address") { Files.copy("\(host.username)@\(host.hostname)") }
         }
-        .formStyle(.grouped)
-        .frame(width: 320)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }

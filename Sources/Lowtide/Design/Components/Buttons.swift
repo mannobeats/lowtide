@@ -19,6 +19,7 @@ private struct LowtideButtonBody: View {
         typealias Size = LowtideButtonStyle.Size
         @Environment(\.palette) private var palette
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.buttonsFillWidth) private var fillsWidth
         @State private var hovering = false
         let configuration: ButtonStyleConfiguration
         let kind: Kind
@@ -30,20 +31,33 @@ private struct LowtideButtonBody: View {
                 .lineLimit(1)
                 .labelStyle(TightLabelStyle())
                 .foregroundStyle(foreground)
-                .padding(.horizontal, size == .small ? 8 : size == .large ? 16 : 11)
-                .frame(height: size == .small ? 22 : size == .large ? 32 : 26)
-                .background(background, in: .rect(cornerRadius: Radius.md))
+                .frame(maxWidth: fillsWidth ? .infinity : nil)
+                .padding(.horizontal, size == .small ? 10 : size == .large ? 20 : 14)
+                .frame(height: size == .small ? 24 : size == .large ? 36 : 28)
+                .background(background, in: .capsule)
                 .overlay {
-                    if kind == .secondary {
-                        RoundedRectangle(cornerRadius: Radius.md).strokeBorder(palette.line.color)
-                    }
+                    if kind != .quiet { Capsule().strokeBorder(edge, lineWidth: 1).allowsHitTesting(false) }
                 }
+                .shadow(color: glow, radius: hovering ? 12 : 8, y: 3)
                 .opacity(enabled ? 1 : 0.45)
-                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(Motion.fast, value: configuration.isPressed)
                 .animation(Motion.fast, value: hovering)
-                .contentShape(.rect(cornerRadius: Radius.md))
+                .contentShape(.capsule)
                 .onHover { hovering = $0 }
+        }
+
+        /// The primary action gives off a little of its own light.
+        private var glow: Color {
+            kind == .primary && enabled ? palette.brand.opacity(palette.dark ? (hovering ? 0.34 : 0.2) : 0.12).color : .clear
+        }
+
+        private var edge: AnyShapeStyle {
+            switch kind {
+            case .primary, .destructive:
+                AnyShapeStyle(LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom))
+            case .secondary, .quiet: AnyShapeStyle(palette.edge)
+            }
         }
 
         private var foreground: Color {
@@ -88,7 +102,7 @@ extension ButtonStyle where Self == LowtideButtonStyle {
     }
 }
 
-/// A square, icon-only button with a tooltip (every icon-only control has one).
+/// A round, icon-only button with a tooltip (every icon-only control has one).
 struct IconButton: View {
     @Environment(\.palette) private var palette
     @State private var hovering = false
@@ -109,10 +123,10 @@ struct IconButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(active ? palette.brand.color : hovering ? palette.ink.color : palette.ink3.color)
-                .frame(width: 26, height: 26)
+                .frame(width: 28, height: 28)
                 .background((active ? palette.brandSoft : hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color,
-                            in: .rect(cornerRadius: Radius.md))
-                .contentShape(.rect)
+                            in: .circle)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .help(help)
@@ -142,9 +156,9 @@ struct IconMenu<Content: View>: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(hovering ? palette.ink.color : palette.ink3.color)
-                .frame(width: 26, height: 26)
-                .background(hovering ? palette.hover.color : .clear, in: .rect(cornerRadius: Radius.md))
-                .contentShape(.rect)
+                .frame(width: 28, height: 28)
+                .background(hovering ? palette.hover.color : .clear, in: .circle)
+                .contentShape(.circle)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)

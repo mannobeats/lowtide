@@ -62,7 +62,7 @@ final class Session {
         /// Recording goes on after the key is let go (toggle, or a quick tap).
         var latched: Bool
         /// Where the text was headed when the take began.
-        var focus = Insert.Focus()
+        var app: pid_t?
         /// The microphone is delivering.
         var ready = false
         /// Let go before the microphone was ready.
@@ -70,6 +70,8 @@ final class Session {
         /// Waiting for the tail after the release.
         var ending = false
         var cancelled = false
+        /// Every microphone went away mid-take.
+        var lost = false
         var preview = ""
 
         init(pressedAt: UInt64, latched: Bool) {
@@ -82,7 +84,7 @@ final class Session {
     private struct Job {
         let id: Int
         let samples: [Float]
-        let focus: Insert.Focus
+        let app: pid_t?
         let settings: Settings
         let preview: String
     }
@@ -111,15 +113,18 @@ final class Session {
     private var engineID: ModelID?
     private var loading: Task<Void, Never>?
     private var unload: Timer?
+    private var pressure: DispatchSourceMemoryPressure?
 
     private var previewTimer: Timer?
     private var previewBusy = false
+    /// No earlier than this: a preview costs a whole transcription.
+    private var previewNext = Date.distantPast
 
     private var download: (id: ModelID, task: Task<Void, Never>)?
 
-    /// Unused this long, the model leaves memory; the next dictation loads
-    /// it again while you speak.
-    private static let keepLoaded: TimeInterval = 30 * 60
+    /// Unused this long, the model leaves memory (Qwen holds 1.3 GB); the
+    /// next dictation loads it again while you speak.
+    private static let keepLoaded: TimeInterval = 3 * 60
     /// Shorter than this, a hold was a slip of the finger.
     private static let shortest = 0.3
     /// In "auto", a press let go sooner than this was a tap: keep listening.
@@ -137,6 +142,19 @@ final class Session {
             MainActor.assumeIsolated { self?.sendAccess() }
         }
         mic.onLevel = { level in Output.send(["type": "level", "value": Double(level)]) }
+        mic.onOpen = { name, standsIn in Output.send(["type": "mic", "name": name, "fallback": standsIn]) }
+        mic.onLost = { [weak self] in
+            MainActor.assumeIsolated {
+                // What was heard so far is still worth having.
+                guard let self, let take = self.take, !take.ending else { return }
+                take.lost = true
+                self.finish(take, at: Clock.now())
+            }
+        }
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in MainActor.assumeIsolated { _ = self?.rest() } }
+        pressure.resume()
+        self.pressure = pressure
     }
 
     // MARK: Messages
@@ -215,33 +233,53 @@ final class Session {
         Hotkey.shared.start()
         SecureChord.shared.start()
         if next.sounds { Chime.prepare() }
-        if next.model != engineID || (engine == nil && loading == nil) {
-            prepare()
-        }
+        readyModel(starting: before == nil)
         sendAccess()
     }
 
     // MARK: Model
 
+    /// After a change of settings: a newly picked model loads now, so its
+    /// first dictation is quick and a broken one says so. One already at
+    /// rest stays there, and so does Qwen when the helper starts: it loads
+    /// in the time it takes to speak.
+    private func readyModel(starting: Bool) {
+        guard let settings else { return }
+        guard let id = settings.model, Models.installed(id, in: settings.modelsDir) else { return prepare() }
+        if id == engineID, modelState != "missing", modelState != "error" { return }
+        if starting, id.loadsWhileSpeaking {
+            engineID = id
+            say(id, "asleep")
+        } else {
+            prepare()
+        }
+    }
+
+    private var modelState = ""
+
+    private func say(_ id: ModelID, _ state: String, _ message: String = "") {
+        modelState = state
+        Output.send(["type": "model", "model": id.rawValue, "state": state, "message": message])
+    }
+
     /// Loads the chosen model if it's on disk; keeps it until another is
     /// chosen or it sits unused.
     private func prepare() {
         guard let settings else { return }
+        if engine != nil, let old = engineID { Task { await Models.freeMemory(after: old) } }
         engine = nil
         loading?.cancel()
         loading = nil
         engineID = settings.model
         guard let id = settings.model else { return }
         guard Models.installed(id, in: settings.modelsDir) else {
-            Output.send(["type": "model", "model": id.rawValue, "state": "missing"])
+            say(id, "missing")
             return
         }
-        Output.send([
-            "type": "model", "model": id.rawValue, "state": "loading",
-            // Phonon-2's first load, once per Mac, sits here for a minute or two.
-            "message": id == .phonon2 ? "Loading… The first time readies it for the Neural Engine: a minute or two." : "",
-        ])
+        // Phonon-2's first load, once per Mac, sits here for a minute or two.
+        say(id, "loading", id == .phonon2 ? "Loading… The first time takes a minute or two." : "")
         let dir = settings.modelsDir
+        let began = Date()
         loading = Task { [weak self] in
             do {
                 let engine = try await Models.load(id, from: dir)
@@ -249,27 +287,45 @@ final class Session {
                 self.engine = engine
                 self.loading = nil
                 self.keepWarm()
-                Output.send(["type": "model", "model": id.rawValue, "state": "ready"])
+                self.say(id, "ready")
+                Log.event("model", [
+                    "action": "loaded", "model": id.rawValue, "ms": Int(Date().timeIntervalSince(began) * 1000),
+                ])
             } catch {
                 guard let self, self.engineID == id else { return }
                 self.loading = nil
-                Output.send([
-                    "type": "model", "model": id.rawValue, "state": "error",
-                    "message": error.localizedDescription,
-                ])
+                self.say(id, "error", error.localizedDescription)
             }
         }
     }
 
     private func keepWarm() {
         unload?.invalidate()
-        unload = Timer.scheduledTimer(withTimeInterval: Session.keepLoaded, repeats: false) { [weak self] _ in
+        guard engine != nil else { return }
+        let timer = Timer(timeInterval: Session.keepLoaded, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.take == nil, self.jobs.isEmpty, let id = self.engineID else { return }
-                self.engine = nil
-                Output.send(["type": "model", "model": id.rawValue, "state": "asleep"])
+                guard let self else { return }
+                // Mid-take: count again from here.
+                if !self.rest() { self.keepWarm() }
             }
         }
+        timer.tolerance = 15
+        RunLoop.main.add(timer, forMode: .common)
+        unload = timer
+    }
+
+    /// Lets go of the model and the memory it worked in, unless it's busy.
+    @discardableResult
+    private func rest() -> Bool {
+        guard take == nil, jobs.isEmpty, let id = engineID, engine != nil else { return take == nil && jobs.isEmpty }
+        engine = nil
+        unload?.invalidate()
+        say(id, "asleep")
+        Task {
+            await Models.freeMemory(after: id)
+            Log.event("model", ["action": "rested", "model": id.rawValue])
+        }
+        return true
     }
 
     private func fetch(_ id: ModelID) {
@@ -352,14 +408,25 @@ final class Session {
             return
         }
         guard let id = settings.model, Models.installed(id, in: settings.modelsDir) else {
-            fail("no-model", "Pick and download a model in Lowtide → Extensions → Dictation.",
+            fail("no-model", "Download a model first",
                  action: settings.model == nil ? "open-settings" : "download-model")
             return
         }
         guard AXIsProcessTrusted() else {
-            fail("permission", "Allow Accessibility for Lowtide so dictation can type into apps.",
-                 action: "allow-accessibility")
+            fail("permission", "Dictation needs Accessibility", action: "allow-accessibility")
             return
+        }
+        // Core Audio gives a refused app silence, not an error.
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .denied, .restricted:
+            fail("mic", "Dictation needs the microphone", action: "allow-microphone")
+            return
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            Output.state("idle", "")
+            return
+        default:
+            break
         }
         if engine == nil && loading == nil { prepare() }
         let take = Take(pressedAt: press, latched: latched)
@@ -369,7 +436,7 @@ final class Session {
         defer {
             // After the microphone is on its way: these can take a moment.
             Clipboard.shared.prepare()
-            take.focus = Insert.focus()
+            take.app = Insert.focusedApp()
         }
         mic.begin(at: press) { [weak self] failure in
             guard let self else { return }
@@ -382,17 +449,14 @@ final class Session {
             if let failure {
                 self.take = nil
                 Hotkey.shared.capturingEscape = !self.jobs.isEmpty
-                let allowed = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-                self.fail("mic", allowed ? failure : "Lowtide isn't allowed to use the microphone.",
-                          action: allowed ? "open-settings" : "allow-microphone")
+                self.fail("mic", failure, action: "open-settings")
                 self.afterTake()
                 return
             }
             take.ready = true
             Log.event("take", ["action": "ready", "ms": Int(Clock.seconds(press, Clock.now()) * 1000)])
-            // The chime, cut from what's transcribed: it played over the start.
             if settings.sounds, let at = Chime.play() {
-                self.mic.exclude(from: at, to: at + UInt64(Chime.audible * 1e9))
+                self.mic.heardChime(from: at, to: at + UInt64(Chime.audible * 1e9))
             }
             self.emitState()
             if let released = take.releasedAt {
@@ -407,7 +471,7 @@ final class Session {
                 }
             }
             if settings.preview {
-                self.previewTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+                self.previewTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.tickPreview() }
                 }
             }
@@ -418,18 +482,22 @@ final class Session {
     /// whole take while it's short, its last stretch once it's long. Not
     /// while an earlier take is being transcribed: that one comes first.
     private func tickPreview() {
-        guard let take, take.ready, !take.ending, !previewBusy, !working, let engine, let settings else { return }
+        guard let take, take.ready, !take.ending, !previewBusy, !working, Date() >= previewNext,
+              let engine, let settings else { return }
         let seconds = mic.seconds
         guard seconds > 0.5 else { return }
         let long = seconds > 30
         let audio = mic.snapshot(last: long ? 20 : nil)
         previewBusy = true
+        let began = Date()
         let language = settings.language
         let context = settings.vocabulary.joined(separator: ", ")
         Task { [weak self] in
             let text = (try? await engine.transcribe(audio, language: language, context: context)) ?? ""
             guard let self else { return }
             self.previewBusy = false
+            // Half the time at most goes into previews, however long the take.
+            self.previewNext = Date() + max(0.3, Date().timeIntervalSince(began))
             let shown = (long ? "… " : "") + text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard self.take === take, !take.ending, !text.isEmpty, shown != take.preview,
                   !Text.echoes(text, vocabulary: settings.vocabulary) else { return }
@@ -456,29 +524,31 @@ final class Session {
             // Let go before the microphone had anything to give.
             mic.end(at: nil) { _ in }
             self.take = nil
-            fail("mic", "The microphone was still starting. Hold a moment longer, or turn on Keep microphone ready.",
+            fail("mic", "The microphone wasn't ready yet",
                  action: "open-settings")
             afterTake()
             return
         }
-        mic.end(at: release) { [weak self] samples in
+        mic.end(at: release) { [weak self] recording in
             guard let self else { return }
             self.take = nil
-            let seconds = Double(samples.count) / Microphone.rate
+            let seconds = recording.seconds
             Log.event("take", ["action": "end", "heldMs": Int(held * 1000), "seconds": seconds])
             if take.cancelled {
                 if self.jobs.isEmpty { Output.state("idle", "Cancelled") }
-            } else if Audio.dead(samples) {
+            } else if take.lost, seconds < Session.shortest || recording.silent {
+                self.fail("mic", "No microphone", action: "open-settings")
+            } else if recording.dead {
                 self.mic.reopen()
-                self.terminal("empty", "The microphone sent no sound. Check it in Extensions → Dictation.")
-            } else if seconds < Session.shortest || Audio.silent(samples) {
+                self.fail("mic", "The microphone is silent", action: "open-settings")
+            } else if seconds < Session.shortest || recording.silent {
                 // Nothing said: the pill just goes, as in Hex.
                 Log.event("take", ["action": "silent"])
                 self.terminal("idle", "")
             } else if let settings = self.settings {
                 self.jobCount += 1
                 self.jobs.append(Job(
-                    id: self.jobCount, samples: samples, focus: take.focus, settings: settings,
+                    id: self.jobCount, samples: recording.samples, app: take.app, settings: settings,
                     preview: take.preview))
             }
             self.afterTake()
@@ -502,6 +572,7 @@ final class Session {
     /// Between takes: settings held back, a press made during the tail.
     private func afterTake() {
         Hotkey.shared.capturingEscape = !jobs.isEmpty
+        if jobs.isEmpty { Clipboard.shared.forget() }
         if let deferred {
             self.deferred = nil
             configure(deferred)
@@ -522,9 +593,7 @@ final class Session {
         guard !working, let job = jobs.first else { return }
         working = true
         Hotkey.shared.capturingEscape = true
-        let pending = loading
         Task { [weak self] in
-            await pending?.value
             guard let self else { return }
             await self.run(job)
             self.jobs.removeFirst()
@@ -535,12 +604,20 @@ final class Session {
         }
     }
 
+    /// The model, once it's in memory: it may still be loading, have been
+    /// swapped for another while it did, or gone to rest.
+    private func loadedEngine() async -> Engine? {
+        if engine == nil, loading == nil { prepare() }
+        while engine == nil, let pending = loading { await pending.value }
+        return engine
+    }
+
     private func run(_ job: Job) async {
         let settings = job.settings
         let began = Date()
         guard job.id > cancelledThrough else { return }
-        guard let engine else {
-            fail("model-loading", "The model couldn't load. See Extensions → Dictation.", action: "open-settings")
+        guard let engine = await loadedEngine() else {
+            fail("model-loading", "The model didn't load", action: "open-settings")
             return
         }
         do {
@@ -561,7 +638,7 @@ final class Session {
                 return
             }
             let outcome = await withCheckedContinuation { continuation in
-                Insert.deliver(text, from: job.focus) { continuation.resume(returning: $0) }
+                Insert.deliver(text, from: job.app) { continuation.resume(returning: $0) }
             }
             Log.event("transcribed", [
                 "model": settings.model?.rawValue ?? "", "seconds": Double(job.samples.count) / Microphone.rate,
@@ -604,8 +681,7 @@ final class Session {
     /// What the overlay should show while something's under way.
     private func emitState() {
         if let take {
-            let message = engine == nil ? "Loading the model…" : ""
-            Output.state(take.ready ? "recording" : "listening", message, queued(jobs.count))
+            Output.state(take.ready ? "recording" : "listening", "", queued(jobs.count))
         } else if let hidden = hiddenError {
             hiddenError = nil
             Output.state("error", hidden.message, hidden.extra.merging(queued(jobs.count)) { _, new in new })

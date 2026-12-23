@@ -55,15 +55,18 @@ struct SplitLayout: Layout {
     }
 }
 
-/// A coloured dot before a legend label.
+/// A colored dot before a legend label.
 struct LegendDot: View {
     let color: Color
     var body: some View { Circle().fill(color).frame(width: 8, height: 8) }
 }
 
-/// One share of a whole, as segments of a thin rounded bar.
+/// One share of a whole, as segments of a thin rounded bar. Core Animation
+/// slides them: animated by SwiftUI, a bar that changes every second had
+/// the whole window laying out again on every frame.
 struct StackedBar: View {
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     struct Part: Identifiable {
         let id: String
         let value: Double
@@ -74,21 +77,89 @@ struct StackedBar: View {
     let total: Double
     var height: CGFloat = 8
 
+    private func share(_ part: Part) -> Double { total > 0 ? min(max(part.value / total, 0), 1) : 0 }
+
     var body: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(parts) { part in
-                    Rectangle().fill(part.color)
-                        .frame(width: total > 0 ? geo.size.width * min(max(part.value / total, 0), 1) : 0)
-                        .help(part.help ?? "")
+        Segments(shares: parts.map(share), colors: parts.map(\.color), slides: !reduceMotion)
+            .overlay {
+                if parts.contains(where: { $0.help != nil }) {
+                    GeometryReader { geo in
+                        HStack(spacing: 0) {
+                            ForEach(parts) { part in
+                                Color.clear.contentShape(.rect).frame(width: geo.size.width * share(part)).help(part.help ?? "")
+                            }
+                        }
+                    }
                 }
-                Spacer(minLength: 0)
             }
+            .frame(height: height)
+            .background(palette.fill.color)
+            .clipShape(.capsule)
+    }
+
+    private struct Segments: NSViewRepresentable {
+        let shares: [Double]
+        let colors: [Color]
+        let slides: Bool
+
+        func makeNSView(context: Context) -> SegmentsView { SegmentsView() }
+        func updateNSView(_ view: SegmentsView, context: Context) {
+            let environment = context.environment
+            view.show(shares, colors.map { $0.resolve(in: environment).cgColor }, slides: slides)
         }
-        .frame(height: height)
-        .background(palette.fill.color)
-        .clipShape(.capsule)
-        .animation(Motion.slow, value: parts.map(\.value))
+    }
+
+    private final class SegmentsView: NSView {
+        private var shares: [Double] = []
+        private var segments: [CALayer] = []
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            setAccessibilityElement(false)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            place(slides: false)
+        }
+
+        func show(_ shares: [Double], _ colors: [CGColor], slides: Bool) {
+            let known = segments.count == shares.count
+            while segments.count > shares.count { segments.removeLast().removeFromSuperlayer() }
+            while segments.count < shares.count {
+                let segment = CALayer()
+                segment.anchorPoint = .zero
+                layer?.addSublayer(segment)
+                segments.append(segment)
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (segment, color) in zip(segments, colors) where segment.backgroundColor != color { segment.backgroundColor = color }
+            CATransaction.commit()
+            guard shares != self.shares else { return }
+            self.shares = shares
+            place(slides: slides && known)
+        }
+
+        private func place(slides: Bool) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(!slides)
+            CATransaction.setAnimationDuration(0.4)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            var x: CGFloat = 0
+            for (segment, share) in zip(segments, shares) {
+                let width = bounds.width * share
+                segment.position = CGPoint(x: x, y: 0)
+                segment.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+                x += width
+            }
+            CATransaction.commit()
+        }
     }
 }
 
@@ -107,7 +178,6 @@ struct FactRow: View {
             Spacer(minLength: Space.sm)
             Text(value).monospacedDigit()
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
-                .contentTransition(.numericText())
         }
         .font(.ui(.xs))
     }
@@ -126,7 +196,6 @@ struct PanelHeading: View {
             Spacer(minLength: Space.sm)
             Text(value).font(.title(.xl)).monospacedDigit()
                 .foregroundStyle((tone?.color(palette) ?? palette.ink).color)
-                .contentTransition(.numericText())
         }
     }
 }

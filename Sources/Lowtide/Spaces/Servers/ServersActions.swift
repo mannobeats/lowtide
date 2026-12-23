@@ -14,8 +14,8 @@ enum ServersActions {
             },
         ]
         for host in remote.snapshot.hosts {
-            actions.append(AppAction(id: "connect:\(host.id)", title: "Connect to \(host.name)",
-                                     subtitle: AppModel.shared.privacy ? "SSH" : "\(host.username)@\(host.hostname)",
+            actions.append(AppAction(id: "connect:\(host.id)", title: "Connect to \(host.name)".masked,
+                                     subtitle: "\(host.username)@\(host.hostname)".masked,
                                      symbol: "terminal", glyph: "hosts",
                                      keywords: "ssh \(host.hostname) \(host.tags ?? "")", space: .developer) {
                 remote.connect(host)
@@ -23,8 +23,8 @@ enum ServersActions {
         }
         for forward in remote.snapshot.forwards {
             let running = remote.isRunning(forward)
-            actions.append(AppAction(id: "forward:\(forward.id)", title: "\(running ? "Stop" : "Start") \(forward.name)",
-                                     subtitle: "Port forward \(forward.route)", symbol: running ? "stop.circle" : "play.circle",
+            actions.append(AppAction(id: "forward:\(forward.id)", title: "\(running ? "Stop" : "Start") \(forward.name)".masked,
+                                     subtitle: "Port forward \(forward.route)".masked, symbol: running ? "stop.circle" : "play.circle",
                                      glyph: "forwards", keywords: "tunnel forward port", space: .developer) {
                 running ? remote.stop(forward) : remote.start(forward)
             })

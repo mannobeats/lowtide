@@ -6,14 +6,9 @@ import SwiftUI
 enum CleanupLifecycle {
     private static var launchTask: Task<Void, Never>?
 
-    /// The Leftovers count in the sidebar: one quiet scan a few seconds
-    /// after launch, so it doesn't compete with the first window.
+    /// The Leftovers count in the sidebar.
     static func launch() {
-        launchTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            LeftoversStore.shared.refresh()
-        }
+        launchTask = Task { await LeftoversStore.shared.launch() }
     }
 
     static func terminate() {

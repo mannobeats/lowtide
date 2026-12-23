@@ -78,7 +78,7 @@ struct DevField<Control: View>: View {
     }
 }
 
-/// Presents a SwiftUI sheet on the main window from anywhere (menus, the
+/// Presents a SwiftUI sheet on the main window from anywhere (menus,
 /// the rail, ⌘K), with the app's palette.
 enum DevSheetHost {
     @MainActor private static var controller: NSViewController?
@@ -121,6 +121,48 @@ extension View {
     /// A text field in the sheets' style.
     func devField() -> some View {
         textFieldStyle(.roundedBorder).controlSize(.large).font(.ui(.sm))
+    }
+
+    /// A menu of choices as wide as the fields around it, in ink: color is
+    /// for the one action.
+    func devPicker() -> some View { modifier(DevPicker()) }
+
+    /// A text editor on the sheets' ground.
+    func devEditor(height: CGFloat) -> some View { modifier(DevEditor(height: height)) }
+}
+
+private struct DevPicker: ViewModifier {
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        content.labelsHidden().pickerStyle(.menu).controlSize(.large).buttonSizing(.flexible).tint(palette.ink2.color)
+    }
+}
+
+private struct DevEditor: ViewModifier {
+    @Environment(\.palette) private var palette
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .padding(Space.sm)
+            .frame(height: height)
+            .background(palette.fill.color, in: .rect(cornerRadius: Radius.md, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.line.color).allowsHitTesting(false))
+    }
+}
+
+/// What keeps a sheet from saving.
+struct DevProblem: View {
+    @Environment(\.palette) private var palette
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.circle.fill").font(.ui(.xs)).foregroundStyle(palette.bad.color)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

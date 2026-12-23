@@ -131,43 +131,6 @@ final class Updater {
     }
 }
 
-/// Settings › General › Updates.
-struct UpdateSettingsSection: View {
-    @Bindable private var updater = Updater.shared
-
-    var body: some View {
-        Section("Updates") {
-            Toggle("Check for updates automatically", isOn: $updater.automatic)
-            LabeledContent("Version \(SelfUpdate.currentVersion)") {
-                switch updater.state {
-                case .checking:
-                    ProgressView().controlSize(.small)
-                case .installing(let fraction):
-                    ProgressView(value: fraction).frame(width: 120)
-                case .available(let release):
-                    HStack {
-                        Button("Release Notes") { NSWorkspace.shared.open(release.page) }
-                        Button("Update to \(release.version)") { updater.install() }.buttonStyle(.borderedProminent)
-                    }
-                default:
-                    Button("Check Now") { Task { await updater.check() } }
-                }
-            }
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-        }
-    }
-
-    private var status: String? {
-        switch updater.state {
-        case .upToDate: "Lowtide is up to date."
-        case .failed(let message): message
-        case .available where !SelfUpdate.canInstall:
-            "This copy can't replace itself (it isn't a signed release, or its folder isn't writable): Update opens the download."
-        default: updater.lastCheck.map { "Last checked \($0.formatted(.relative(presentation: .named)))." }
-        }
-    }
-}
-
 /// "Check for Updates…" in the app menu, under About.
 struct UpdateCommands: Commands {
     var body: some Commands {

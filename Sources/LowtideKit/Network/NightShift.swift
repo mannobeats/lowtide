@@ -77,7 +77,13 @@ public final class NightShift: Sendable {
 
     /// Installs that ran between two times, from the install watch. Set by
     /// the Protection space at launch; nil until then.
-    public static let installs = Mutex<(@Sendable (Millis, Millis) -> [Briefing.InstallLine])?>(nil)
+    public static let installs = Mutex(Installs())
+
+    /// In a struct: a bare closure read out of a mutex comes back wrapped
+    /// once more each time, until calling it overflows the stack.
+    public struct Installs: Sendable {
+        public var lines: (@Sendable (Millis, Millis) -> [Briefing.InstallLine])?
+    }
 
     private struct Shift {
         var loaded = false
@@ -104,7 +110,9 @@ public final class NightShift: Sendable {
             task = Task.detached(priority: .background) { [self] in
                 while !Task.isCancelled {
                     tick(now: .now, idle: Self.idleSeconds())
-                    try? await Task.sleep(for: .seconds(5))
+                    // Nobody leaves within half a minute; coming back is noticed sooner.
+                    let away = shift.withLock { $0.awaySince != nil }
+                    try? await Task.sleep(for: .seconds(away ? 10 : 30))
                 }
             }
         }
@@ -166,7 +174,7 @@ public final class NightShift: Sendable {
     }
 
     static func installLines(_ start: Millis, _ end: Millis) -> [Briefing.InstallLine] {
-        installs.withLock { $0 }?(start, end) ?? []
+        installs.withLock { $0.lines }?(start, end) ?? []
     }
 
     // MARK: Reading

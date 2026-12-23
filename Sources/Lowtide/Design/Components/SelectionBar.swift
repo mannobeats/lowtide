@@ -29,28 +29,74 @@ struct SelectionBar<Actions: View>: View {
 
     var body: some View {
         if count > 0 {
-            HStack(spacing: Space.md) {
-                Text("\(LowtideFormat.count(count, noun, plural)) selected")
-                    .font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).monospacedDigit().lineLimit(1).fixedSize()
-                if let status {
-                    Text(status).font(.ui(.xs)).foregroundStyle(palette.ink3.color).monospacedDigit().lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: Space.xs)
-                actions
-                IconButton("xmark", help: "Clear the selection (Esc)", action: clear)
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(working)
+            // One line where it fits. In a narrow column the actions get a
+            // row of their own and share its width, so none is ever cut.
+            ViewThatFits(in: .horizontal) {
+                oneRow
+                twoRows
             }
-            .padding(.leading, Space.lg)
-            .padding(.trailing, Space.xs)
-            .frame(height: 44)
+            .frame(maxWidth: 620)
             .overlay(alignment: .bottom) {
                 if working {
-                    Meter(value: progress ?? 0.04, height: 2).padding(.horizontal, Space.sm).padding(.bottom, 1)
+                    Meter(value: progress ?? 0.04, height: 2).padding(.horizontal, Space.xl).padding(.bottom, 1)
                 }
             }
-            .overlaySurface(radius: Radius.lg)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .overlaySurface(radius: Radius.xl)
+            .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
         }
     }
+
+    private var oneRow: some View {
+        HStack(spacing: Space.md) {
+            summary
+            Spacer(minLength: Space.sm)
+            HStack(spacing: Space.sm) { actions }.fixedSize()
+            clearButton
+        }
+        .padding(.leading, Space.xl)
+        .padding(.trailing, Space.sm)
+        .frame(height: 48)
+    }
+
+    private var twoRows: some View {
+        VStack(spacing: Space.sm) {
+            HStack(spacing: Space.md) {
+                summary
+                Spacer(minLength: 0)
+                clearButton
+            }
+            .padding(.leading, Space.sm)
+            HStack(spacing: Space.sm) { actions }
+                .environment(\.buttonsFillWidth, true)
+        }
+        .padding(.leading, Space.md)
+        .padding(.trailing, Space.md)
+        .padding(.top, 6)
+        .padding(.bottom, Space.md)
+    }
+
+    private var summary: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Text("\(LowtideFormat.count(count, noun, plural)) selected")
+                .font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+                .contentTransition(.numericText())
+                .animation(Motion.base, value: count)
+            if let status {
+                Text(status.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).truncationMode(.middle)
+            }
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    private var clearButton: some View {
+        IconButton("xmark", help: "Clear the selection (Esc)", action: clear)
+            .keyboardShortcut(.cancelAction)
+            .disabled(working)
+    }
+}
+
+/// Buttons stretch to share their row (a selection bar in a narrow column).
+extension EnvironmentValues {
+    @Entry var buttonsFillWidth = false
 }

@@ -110,7 +110,7 @@ public enum Fleet {
         public var mem: Double
     }
 
-    public struct Event: Equatable, Sendable, Identifiable {
+    public struct Event: Equatable, Hashable, Sendable, Identifiable {
         public enum Severity: String, Sendable { case alert, notice }
         public var id = UUID()
         public var t: Date
@@ -246,6 +246,20 @@ public enum Fleet {
         address.hasPrefix("127.") || address == "::1" || address == "localhost"
     }
 
+    /// Only reachable on the server itself.
+    public static func isLocal(_ address: String) -> Bool { isLoopback(address) }
+
+    /// An address of a home, office or VPN network, not of the internet.
+    public static func isPrivate(_ address: String) -> Bool {
+        let parts = address.split(separator: ".").compactMap { UInt8($0) }
+        if parts.count == 4 {
+            return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
+                || (parts[0] == 169 && parts[1] == 254) || (parts[0] == 100 && (64...127).contains(parts[1])) || parts[0] == 127
+        }
+        let lower = address.lowercased()
+        return lower == "::1" || ["fc", "fd", "fe8", "fe9", "fea", "feb"].contains(where: lower.hasPrefix)
+    }
+
     static func parseListeners(_ lines: [String]) -> [Listener] {
         var seen = Set<String>()
         return lines.compactMap(socketLine).compactMap { line -> Listener? in
@@ -332,7 +346,7 @@ public enum Fleet {
     /// Learns the first probes; afterwards returns what breaks the pattern.
     static func learn(_ known: inout Known, _ snapshot: Snapshot) -> [(Event.Severity, String)] {
         let learning = known.probes < learningProbes
-        known.probes += 1
+        if learning { known.probes += 1 }
         var events: [(Event.Severity, String)] = []
         for listener in snapshot.listeners where !isLoopback(listener.address) {
             if known.ports.insert("\(listener.proto)/\(listener.port)").inserted, !learning {
@@ -371,12 +385,21 @@ public enum Fleet {
     static func classify(status: Int32?, stdout: String, stderr: String) -> Outcome {
         if stdout.contains("@@end") { return .ok(stdout) }
         if ["Permission denied", "no more authentication methods", "passphrase"].contains(where: stderr.contains) {
-            return .needsKey("Sign-in failed. Background checks can't type: give this host a key or a saved password, or add its key to ssh-agent.")
+            return .needsKey("Needs a key or a saved password")
         }
         let last = stderr.split(separator: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         if last.isEmpty { return .unreachable("ssh exited with \(status.map(String.init) ?? "a signal")") }
-        return .unreachable(last)
+        return .unreachable(plain(last))
+    }
+
+    /// ssh's last line without what the card already says: "ssh: connect to
+    /// host web-1 port 22: Connection refused" is "Connection refused".
+    static func plain(_ line: String) -> String {
+        guard line.hasPrefix("ssh: "), let cut = line.range(of: ": ", options: .backwards) else { return line }
+        let reason = String(line[cut.upperBound...])
+        // "Could not resolve hostname web-1: nodename nor servname provided…"
+        return line.contains("Could not resolve hostname") ? "Name not found" : reason
     }
 
     /// A folder only this user can enter, for the shared connections'
@@ -404,52 +427,77 @@ public actor FleetMonitor {
     private var servers: [String: Fleet.Server] = [:]
     private var baseline: [String: Fleet.Known]
     private var running = 0
-    private var loop: Task<Void, Never>?
+    private var started = false
+    /// Sleeps until the next server is due.
+    private var alarm: Task<Void, Never>?
+    private var changed: (@Sendable () -> Void)?
     private let baselineFile = "fleet-baseline.json"
 
-    private static let geo = OSAllocatedUnfairLock<(@Sendable (String) -> Fleet.Place?)?>(initialState: nil)
+    /// In a struct on purpose: a bare closure in a lock is wrapped once more
+    /// each time it is read, until calling it overflows the stack.
+    private struct Lookup: Sendable { var place: (@Sendable (String) -> Fleet.Place?)? }
+    private static let geo = OSAllocatedUnfairLock(initialState: Lookup())
 
     /// Where an address is (country, organisation), from the app's geo database.
     public static func setGeoLookup(_ lookup: @escaping @Sendable (String) -> Fleet.Place?) {
-        geo.withLock { $0 = lookup }
+        geo.withLock { $0.place = lookup }
     }
 
-    static func place(_ ip: String) -> Fleet.Place? { geo.withLock { $0 }?(ip) }
+    static func place(_ ip: String) -> Fleet.Place? { geo.withLock { $0.place }?(ip) }
 
-    init() {
+    private let read: @Sendable (Fleet.Target) async -> Fleet.Outcome
+
+    init(read: @escaping @Sendable (Fleet.Target) async -> Fleet.Outcome = { await FleetMonitor.run($0) }) {
+        self.read = read
         baseline = JSONStore.load(baselineFile, default: [String: Fleet.Known]())
     }
 
+    /// Called whenever a server's state or readings change.
+    public func observe(_ handler: @escaping @Sendable () -> Void) { changed = handler }
+
     public func start() {
-        guard loop == nil else { return }
-        loop = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.schedule()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
+        started = true
+        schedule()
     }
 
     public func stop() {
-        loop?.cancel()
-        loop = nil
+        started = false
+        alarm?.cancel()
+        alarm = nil
     }
 
     /// Replaces the watched list. New servers are staggered a couple of
     /// seconds apart; servers no longer watched are forgotten (their
-    /// baseline stays).
+    /// baseline stays). One that is reached another way now is read again
+    /// at once, and starts over when its address changed: it may be another
+    /// machine.
     public func watch(_ targets: [Fleet.Target]) {
+        guard targets != self.targets else { return }
         let ids = Set(targets.map(\.id))
+        let before = Dictionary(self.targets.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         servers = servers.filter { ids.contains($0.key) || $0.value.busy }
         var fresh = 0.0
-        for target in targets where servers[target.id] == nil {
-            servers[target.id] = Fleet.Server(target, due: Date().addingTimeInterval(fresh * 2))
-            fresh += 1
-        }
         for target in targets {
-            servers[target.id]?.name = target.name
+            if let old = before[target.id], servers[target.id] != nil {
+                servers[target.id]?.name = target.name
+                guard old.endpoint != target.endpoint || old.secrets != target.secrets else { continue }
+                if old.endpoint.host != target.endpoint.host || old.endpoint.port != target.endpoint.port {
+                    let busy = servers[target.id]?.busy ?? false
+                    servers[target.id] = Fleet.Server(target, due: Date())
+                    servers[target.id]?.busy = busy
+                    baseline[target.id] = nil
+                } else {
+                    servers[target.id]?.user = target.endpoint.user
+                    servers[target.id]?.due = Date()
+                }
+            } else if servers[target.id] == nil {
+                servers[target.id] = Fleet.Server(target, due: Date().addingTimeInterval(fresh * 2))
+                fresh += 1
+            }
         }
         self.targets = targets
+        changed?()
+        schedule()
     }
 
     /// Every watched server, in the order they were given.
@@ -457,7 +505,23 @@ public actor FleetMonitor {
         targets.compactMap { servers[$0.id] }
     }
 
+    /// Starts what is due, then sleeps until the next one is.
     private func schedule() {
+        alarm?.cancel()
+        alarm = nil
+        guard started else { return }
+        startDue()
+        // With every slot taken, the next one to finish calls back here.
+        guard running < Fleet.maxParallel,
+              let due = targets.compactMap({ servers[$0.id] }).filter({ !$0.busy }).map(\.due).min(), due < .distantFuture else { return }
+        alarm = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)), tolerance: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await self?.schedule()
+        }
+    }
+
+    private func startDue() {
         let now = Date()
         for target in targets {
             guard running < Fleet.maxParallel else { return }
@@ -472,7 +536,10 @@ public actor FleetMonitor {
         }
     }
 
-    private func finished() { running -= 1 }
+    private func finished() {
+        running -= 1
+        schedule()
+    }
 
     /// Probes one server now. Nil when it is already being probed.
     @discardableResult
@@ -480,12 +547,21 @@ public actor FleetMonitor {
         if servers[target.id] == nil { servers[target.id] = Fleet.Server(target, due: .distantFuture) }
         guard servers[target.id]?.busy == false else { return nil }
         servers[target.id]?.busy = true
+        changed?()
+        defer { changed?() }
         let started = Date()
-        let outcome = await Self.run(target)
+        let outcome = await read(target)
         let rtt = Int(Date().timeIntervalSince(started) * 1000)
         let place = await Self.locate(target.endpoint.host)
         let now = Date()
         guard var server = servers[target.id] else { return nil }
+        if let current = targets.first(where: { $0.id == target.id }), current != target {
+            // Edited meanwhile: this is the answer of the host it used to be.
+            servers[target.id]?.busy = false
+            servers[target.id]?.due = now
+            schedule()
+            return nil
+        }
         server.busy = false
         server.lastProbe = now
         server.due = now.addingTimeInterval(60)
@@ -524,8 +600,10 @@ public actor FleetMonitor {
         snapshot.countries = countries.sorted()
         var known = baseline[target.id] ?? Fleet.Known()
         var events = Fleet.learn(&known, snapshot)
-        baseline[target.id] = known
-        JSONStore.save(baseline, to: baselineFile)
+        if known != baseline[target.id] {
+            baseline[target.id] = known
+            JSONStore.save(baseline, to: baselineFile)
+        }
         server.learning = known.probes < Fleet.learningProbes
         events += Fleet.thresholds(server.snapshot, snapshot)
         for (severity, text) in events { record(&server, severity, text, at: now) }
@@ -544,7 +622,7 @@ public actor FleetMonitor {
     }
 
     static func locate(_ host: String) async -> Fleet.Place? {
-        guard geo.withLock({ $0 }) != nil else { return nil }
+        guard geo.withLock({ $0.place }) != nil else { return nil }
         return await Task.detached {
             var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0, ai_addrlen: 0,
                                  ai_canonname: nil, ai_addr: nil, ai_next: nil)

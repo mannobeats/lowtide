@@ -19,7 +19,7 @@ enum NetworkActions {
                 AppModel.shared.show(.overnight)
             },
             AppAction(id: "network.city", title: "Set This Mac's City",
-                      subtitle: model.home.city.map { "Now \($0.name)" } ?? "Places this Mac on the map and judges server distances",
+                      subtitle: AppModel.shared.privacy ? "" : model.home.city.map { "Now \($0.name)" } ?? "Where this Mac sits on the map",
                       symbol: "mappin.and.ellipse", keywords: "home location map where", space: .network) {
                 model.pendingTarget = .home
                 AppModel.shared.show(.networkLive)

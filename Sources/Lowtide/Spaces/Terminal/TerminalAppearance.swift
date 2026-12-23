@@ -11,52 +11,107 @@ final class TerminalSettings {
     nonisolated enum Cursor: String, CaseIterable, Codable, Sendable { case bar, block, underline }
 
     nonisolated struct Stored: Codable, Sendable {
+        var fontName: String?
         var fontSize: Double = 13
+        var lineSpacing: Double = 1.2
         var cursor: Cursor = .bar
         var cursorBlink = true
         var copyOnSelect = false
         var autocomplete = true
         var scrollback = 10_000
         var optionAsMeta = true
+        var marks = true
+        var notifies = true
+
+        init() {}
+
+        /// A file from another version keeps every setting it knows.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback }
+            fontName = read(.fontName, "").isEmpty ? nil : read(.fontName, "")
+            fontSize = read(.fontSize, fontSize)
+            lineSpacing = read(.lineSpacing, lineSpacing)
+            cursor = read(.cursor, cursor)
+            cursorBlink = read(.cursorBlink, cursorBlink)
+            copyOnSelect = read(.copyOnSelect, copyOnSelect)
+            autocomplete = read(.autocomplete, autocomplete)
+            scrollback = read(.scrollback, scrollback)
+            optionAsMeta = read(.optionAsMeta, optionAsMeta)
+            marks = read(.marks, marks)
+            notifies = read(.notifies, notifies)
+        }
     }
 
+    /// Nil is the system's own (SF Mono).
+    var fontName: String? { didSet { save() } }
     var fontSize: Double { didSet { save() } }
+    var lineSpacing: Double { didSet { save() } }
     var cursor: Cursor { didSet { save() } }
     var cursorBlink: Bool { didSet { save() } }
     var copyOnSelect: Bool { didSet { save() } }
     var autocomplete: Bool { didSet { save() } }
     var scrollback: Int { didSet { save() } }
     var optionAsMeta: Bool { didSet { save() } }
+    /// zsh says where each command starts and how it ended.
+    var marks: Bool { didSet { save() } }
+    /// A notification when a long command ends in a tab nobody looks at.
+    var notifies: Bool { didSet { save() } }
 
     static let fontRange: ClosedRange<Double> = 9...28
+    static let scrollbacks = [1_000, 10_000, 50_000, 100_000]
     private let file = "terminal-settings.json"
 
     init() {
         let stored = JSONStore.load(file, default: Stored())
+        fontName = stored.fontName
         fontSize = min(max(stored.fontSize, Self.fontRange.lowerBound), Self.fontRange.upperBound)
+        lineSpacing = min(max(stored.lineSpacing, 1), 1.6)
         cursor = stored.cursor
         cursorBlink = stored.cursorBlink
         copyOnSelect = stored.copyOnSelect
         autocomplete = stored.autocomplete
         scrollback = stored.scrollback
         optionAsMeta = stored.optionAsMeta
+        marks = stored.marks
+        notifies = stored.notifies
     }
 
     private func save() {
-        JSONStore.save(Stored(fontSize: fontSize, cursor: cursor, cursorBlink: cursorBlink, copyOnSelect: copyOnSelect,
-                              autocomplete: autocomplete, scrollback: scrollback, optionAsMeta: optionAsMeta), to: file)
+        var stored = Stored()
+        stored.fontName = fontName
+        stored.fontSize = fontSize
+        stored.lineSpacing = lineSpacing
+        stored.cursor = cursor
+        stored.cursorBlink = cursorBlink
+        stored.copyOnSelect = copyOnSelect
+        stored.autocomplete = autocomplete
+        stored.scrollback = scrollback
+        stored.optionAsMeta = optionAsMeta
+        stored.marks = marks
+        stored.notifies = notifies
+        JSONStore.save(stored, to: file)
     }
 
-    var font: NSFont { NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular) }
+    var font: NSFont {
+        fontName.flatMap { NSFont(name: $0, size: fontSize) } ?? .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+    }
 
+    /// The Mac's fixed-width fonts, one regular face per family.
+    static func fonts() -> [(name: String, family: String)] {
+        let manager = NSFontManager.shared
+        let families = Set((manager.availableFontNames(with: .fixedPitchFontMask) ?? []).compactMap { NSFont(name: $0, size: 12)?.familyName })
+        return families.filter { !$0.hasPrefix(".") && !$0.contains("Emoji") && !$0.contains("Braille") }.sorted().compactMap { family in
+            manager.font(withFamily: family, traits: [], weight: 5, size: 12).map { ($0.fontName, family) }
+        }
+    }
+
+    /// The shape. Lowtide blinks it (`TerminalSession.caretMoved`).
     var cursorStyle: CursorStyle {
-        switch (cursor, cursorBlink) {
-        case (.bar, true): .blinkBar
-        case (.bar, false): .steadyBar
-        case (.block, true): .blinkBlock
-        case (.block, false): .steadyBlock
-        case (.underline, true): .blinkUnderline
-        case (.underline, false): .steadyUnderline
+        switch cursor {
+        case .bar: .steadyBar
+        case .block: .steadyBlock
+        case .underline: .steadyUnderline
         }
     }
 

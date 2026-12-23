@@ -6,17 +6,32 @@ exactly); the content has the product's own voice.
 
 Every screen answers: Where am I? What can I do? Where can I go?
 
-This is Lowtide's Graphite look. The custom parts are the identity: keep them.
+This is Lowtide's Tideline look: a deep, quiet canvas; each space lit by its own hue, like
+light on water at night; edges that catch that light; glass only for what floats. The custom
+parts (glyphs, hero art, radar, map, rail) are the identity: keep them.
+
+Tideline in five rules:
+1. **One light.** Light comes from above. Every raised thing has the same edge: brighter on top,
+   almost gone below (`palette.edge`). Never a flat grey border, never an invented shadow.
+2. **Hue says where, brand says act.** The space's hue lights the wash, the rail, the source
+   list, hero and empty states (`palette.place(hue)`). The brand colour is for actions,
+   selection of content, focus and links. Amber and red are for state only.
+3. **Capsules act, rounded rectangles hold.** Buttons, segments, search fields, badges and
+   floating bars are capsules or near it; cards, rows and fields are continuous rectangles.
+4. **Glass floats.** Selection bars, toasts, ⌘K, controls over the map. Never a row or a card,
+   never glass on glass.
+5. **Say less.** One sentence per hero, a few words per hint, no line that explains what the
+   control already says. If a sentence can go and nobody would miss it, it goes.
 
 ## Shell
 
 - Icon rail (72 pt) on the window's sidebar material: the logo, search (⌘K), each space as its own
-  glyph over its name, the current one in a flat filled pill with a solid brand
-  glyph; Privacy (lit in the brand colour while on) and Settings at the bottom. ⌘1–⌘8.
-- Source list (248 pt) for the space: its name as the title, 28 pt rows with 16 pt glyphs
-  (filled when current), group headings 11 pt semibold, an 8 pt brand-tinted selection, count
+  glyph over its name, the current one solid in its space's hue on a lit capsule that glides to
+  the next space; Privacy (lit in the brand colour while on) and Settings at the bottom. ⌘1–⌘8.
+- Source list (224 pt) for the space: its name as the title, 30 pt rows with 16 pt glyphs
+  (filled when current), group headings 11 pt semibold, a hue-tinted selection that glides, count
   capsules (quiet, amber when they ask for action). It slides shut for Home and Network.
-- Content: an opaque card inset 8 pt from the frame, corner 14, hairline, no shadow. No
+- Content: an opaque card inset 8 pt from the frame, corner 18, hairline, no shadow. No
   titlebar row: the page starts at the card's top. Search is the rail's magnifier and ⌘K, Ask is
   in the command bar (⌘J), Privacy sits above Settings in the rail, Quick connect and New
   terminal live in the terminal's tab strip and on ⇧⌘K and ⌘T. Network alone keeps a slim 44 pt
@@ -24,7 +39,8 @@ This is Lowtide's Graphite look. The custom parts are the identity: keep them.
   and the rail's top drag the window; a double-click there does what Desktop & Dock says
   (`TitlebarArea`). ⌃⌘S or the toggle in the sidebar header hides the source list; clicking the
   current space in the rail brings it back.
-- The page on the `bg` canvas with the space's hue as a breath of colour at the top (`SpaceWash`).
+- The page on the `bg` canvas under `SpaceWash`: a pool of the space's hue behind the hero, a
+  neighbouring hue from the far corner, and a grain too fine to see (it stops banding).
 - Bottom status line (only when it has something): live facts and running jobs.
 
 ## Spaces (hue)
@@ -94,15 +110,31 @@ setting thins it) and a hairline edge, lighter at the top. It appears at once: n
 
 ## Shape and depth
 
-Radius 6 chips · 8 controls/rows · 12 lists/panes/popovers · 14 content card · 16 sheets/hero tiles.
-Flat by default. `.card()`: surface fill and a hairline ring, no shadow or lit edge. Primary
-buttons are solid brand, no gradient. Shadows only on what floats over the page:
-`.overlaySurface()` (menus, popovers, toasts, the ⌘K sheet), the command bar, the dictation pill, a
-tab being dragged. Never invent a shadow.
+Radius 6 chips · 9 rows and fields · 16 cards, lists, panes · 18 content card · 22 floating bars and
+sheets, always `.continuous`. `.card()`: a face a hair lighter at the top and the lit edge, no
+shadow. A card that is a button uses `.buttonStyle(.card)`: it lifts 1 pt and its edge takes the
+space's hue. Primary buttons: solid brand capsule, lit edge, a little of their own glow.
+`.overlaySurface()` (glass, one shadow) for what floats over the page; `.flatSurface()` for small
+controls on a canvas. Never invent a shadow.
+
+## Loading and empty
+
+Rows being read are `SkeletonRows` at the size they will have, never a lone spinner in a big
+empty page. `EmptyState(title, art:)` or `(title, symbol:)`: one picture, never two; a line of
+why; the one action. If a detail pane would be empty, use the room: show the overview.
+
+## Privacy mode
+
+Everything on screen obeys it (`Design/Privacy.swift`). Text that may carry an address, a host,
+the account's or the Mac's name: `Text(x.masked)`, and `.help(x.masked)`; shared components
+(`ListRow`, `KeyValueRow`, `PageHero`, `PageHeader`, `Pane`, `Badge`, `EmptyState`, toasts, the
+status line) already do it. Content that is personal as a whole (file names, commands,
+transcripts, clipboard entries, project names): `.privacyBlur()`. A hostname or address alone:
+`Sensitive(text:)`. Copying and opening keep the real value.
 
 ## Motion
 
-Spring (response 0.3, bounce 0.15) for things that move to a new place (segmented thumb, sheets);
+Spring (response 0.3, bounce 0.15) for things that move to a new place (the rail's tile, segmented thumb, sheets);
 ease-out 140/220/360 ms for fades; a page change fades in and rises 4 pt in 180 ms. Under Reduce
 Motion movement goes, fades stay. Live data animates its numbers (`.contentTransition(.numericText())`).
 

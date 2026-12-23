@@ -30,39 +30,22 @@ enum RadarSpec {
     static func edgeBearing(at time: TimeInterval) -> Double {
         (time / sweepSeconds * 360 + edge).truncatingRemainder(dividingBy: 360)
     }
-
-    /// How bright a blip on `bearing` flashes as the edge passes (0–1).
-    static func flash(_ bearing: Double, at time: TimeInterval) -> Double {
-        let behind = (edgeBearing(at: time) - bearing + 720).truncatingRemainder(dividingBy: 360)
-        return behind < 50 ? 1 - behind / 50 : 0
-    }
 }
 
 /// The radar every scope shares: a slow sweep, a centre glow, the rim,
-/// range rings, crosshair and bearing ticks, with whatever sits on it
-/// (`marks`) drawn in the same 600-unit square, a centre view, and a
-/// readout under it. Square; fills its width.
+/// range rings, crosshair and bearing ticks, whatever sits on it
+/// (`centre`, over the same 600-unit square), and a readout under it. Square; fills its width.
 struct RadarFrame<Centre: View>: View {
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let readout: String
-    var marks: ((inout GraphicsContext, Double, TimeInterval) -> Void)?
     @ViewBuilder var centre: Centre
-
-    init(title: String, readout: String, marks: ((inout GraphicsContext, Double, TimeInterval) -> Void)? = nil,
-         @ViewBuilder centre: () -> Centre = { EmptyView() }) {
-        self.title = title
-        self.readout = readout
-        self.marks = marks
-        self.centre = centre()
-    }
 
     var body: some View {
         VStack(spacing: Space.md) {
-            // Three layers so a frame costs little: the field drawn once, the
-            // sweep a fixed gradient the GPU only rotates, and the marks (which
-            // flare as the sweep passes) redrawn each frame through Metal.
+            // Nothing here draws per frame: the field is drawn once and the
+            // window server turns the sweep.
             ZStack {
                 Canvas { context, size in
                     let scale = min(size.width, size.height) / RadarSpec.view
@@ -70,20 +53,9 @@ struct RadarFrame<Centre: View>: View {
                     drawField(&context, scale: scale)
                 }
                 if !reduceMotion && WindowVisibility.shared.mainVisible { RadarSweep(brand: palette.brand) }
-                if let marks {
-                    // Blips flare as the sweep passes: five updates a second
-                    // read as a fade, and each one costs a whole-window layout pass.
-                    TimelineView(.periodic(from: .now, by: reduceMotion || !WindowVisibility.shared.mainVisible ? 3600 : 1 / 5)) { timeline in
-                        Canvas { context, size in
-                            let scale = min(size.width, size.height) / RadarSpec.view
-                            context.scaleBy(x: scale, y: scale)
-                            marks(&context, scale, timeline.date.timeIntervalSinceReferenceDate)
-                        }
-                    }
-                }
             }
             .aspectRatio(1, contentMode: .fit)
-            .overlay { centre.allowsHitTesting(false) }
+            .overlay { ZStack { centre }.allowsHitTesting(false) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(readout)
@@ -134,7 +106,7 @@ struct RadarFrame<Centre: View>: View {
 /// Live map.
 struct NetworkScope: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var model = NetworkModel.shared
     @State private var focused: String?
 
@@ -151,10 +123,20 @@ struct NetworkScope: View {
     }
 
     var body: some View {
-        let blips = Self.blips(model.overview.apps, privacy: privacy)
-        RadarFrame(title: "Apps on the network", readout: readout(blips), marks: { context, scale, time in
-            draw(blips, in: &context, scale: scale, time: time)
-        }, centre: {
+        let blips = Self.blips(model.overview.apps)
+        RadarFrame(title: "Apps on the network", readout: readout(blips), centre: {
+            // Under the logo: what moves is Core Animation's, what doesn't is
+            // drawn once per snapshot.
+            if WindowVisibility.shared.mainVisible {
+                BlipLights(blips: blips.map { .init(id: $0.id, point: $0.point, size: $0.size, bearing: $0.bearing,
+                                                    live: $0.live, flagged: $0.app.flagged) },
+                           brand: palette.brand, alarm: palette.bad, still: reduceMotion)
+            }
+            Canvas { context, size in
+                let scale = min(size.width, size.height) / RadarSpec.view
+                context.scaleBy(x: scale, y: scale)
+                draw(blips, in: &context, scale: scale)
+            }
             VStack(spacing: 6) {
                 Logo(size: 44)
                 Text("This Mac").font(.ui(.xs, .medium)).foregroundStyle(palette.ink3.color)
@@ -177,7 +159,7 @@ struct NetworkScope: View {
                         model.liveView = .map
                         AppModel.shared.open(.networkLive)
                     }
-                    .help(focused.flatMap { id in blips.first { $0.id == id } }.map { "Open \($0.app.name) on the map" } ?? "")
+                    .help(focused.flatMap { id in blips.first { $0.id == id } }.map { "Open \(ProgramNames.title($0.app.name)) on the map" } ?? "")
             }
             .aspectRatio(1, contentMode: .fit)
             .padding(.bottom, 28)
@@ -187,7 +169,7 @@ struct NetworkScope: View {
 
     private func readout(_ blips: [Blip]) -> String {
         if let id = focused, let blip = blips.first(where: { $0.id == id }) {
-            let name = privacy ? "An app" : blip.app.name
+            let name = ProgramNames.title(blip.app.name)
             return "\(name)\(blip.app.flagged ? " (flagged)" : ""): \(LowtideFormat.rate(Double(blip.app.rateIn))) down, "
                 + "\(LowtideFormat.rate(Double(blip.app.rateOut))) up, \(LowtideFormat.count(blip.app.hosts, "server"))"
         }
@@ -208,7 +190,7 @@ struct NetworkScope: View {
         return Double(h % 3600) / 10
     }
 
-    static func blips(_ apps: [NetApp], privacy: Bool) -> [Blip] {
+    static func blips(_ apps: [NetApp]) -> [Blip] {
         let top = apps.sorted { $0.bytesIn + $0.bytesOut > $1.bytesIn + $1.bytesOut }.prefix(40)
         let peak = Double(max(1, top.map(\.rate).max() ?? 1))
         var blips: [Blip] = top.enumerated().map { index, app in
@@ -217,21 +199,29 @@ struct NetworkScope: View {
             let scale = (log10(1 + Double(app.bytesIn + app.bytesOut)) - 3) / 7
             let distance = RadarSpec.rim * (0.9 - 0.62 * min(1, max(0, scale)))
             let bearing = bearing(app.id)
-            let name = privacy ? "•••••" : String(app.name.prefix(18))
+            let name = Self.fit(ProgramNames.title(app.name))
             return Blip(app: app, bearing: bearing, point: RadarSpec.onBearing(distance, bearing),
                         size: 3.5 + 4.2 * sqrt(Double(app.rate) / peak), live: app.rate > 0,
                         label: app.flagged || index < 9 ? name : nil)
         }
-        // Labels that would collide are left out; flagged names first.
-        var taken = [CGRect(x: RadarSpec.c - 60, y: RadarSpec.c - 42, width: 120, height: 84)]
+        // A label keeps off every dot and every other label, on whichever
+        // side has room, or is left out; flagged names first.
+        let dots = blips.map { CGRect(x: $0.point.x - $0.size, y: $0.point.y - $0.size, width: $0.size * 2, height: $0.size * 2) }
+        var taken = dots + [CGRect(x: RadarSpec.c - 60, y: RadarSpec.c - 42, width: 120, height: 84)]
         for i in blips.indices.sorted(by: { (blips[$0].app.flagged ? 0 : 1) < (blips[$1].app.flagged ? 0 : 1) }) {
             guard let label = blips[i].label else { continue }
-            let width = Double(label.count) * 7.2 + 6
-            let left = blips[i].point.x >= RadarSpec.c + RadarSpec.rim * 0.45
-            let x = left ? blips[i].point.x - 10 - width : blips[i].point.x + 10
-            let spot = [-8.0, -24, 8].map { CGRect(x: x, y: blips[i].point.y + $0, width: width, height: 16) }
-                .first { box in !taken.contains { $0.intersects(box) } }
-            if let spot {
+            let width = Self.width(label), gap = blips[i].size + 5, at = blips[i].point
+            let inward = at.x >= RadarSpec.c + RadarSpec.rim * 0.45
+            let edge = CGRect(x: 0, y: 0, width: RadarSpec.view, height: RadarSpec.view)
+            var free: (left: Bool, box: CGRect)?
+            for left in [inward, !inward] {
+                for dy in [-8.0, -22, 6] where free == nil {
+                    let box = CGRect(x: left ? at.x - gap - width : at.x + gap, y: at.y + dy, width: width, height: 16)
+                    let clear = !taken.contains { $0.insetBy(dx: -3, dy: -1).intersects(box) }
+                    if clear, edge.contains(box) { free = (left, box) }
+                }
+            }
+            if let (left, spot) = free {
                 taken.append(spot)
                 blips[i].labelAt = CGPoint(x: left ? spot.maxX : spot.minX, y: spot.midY)
                 blips[i].labelLeft = left
@@ -242,30 +232,21 @@ struct NetworkScope: View {
         return blips
     }
 
-    private func draw(_ blips: [Blip], in context: inout GraphicsContext, scale: Double, time: TimeInterval) {
-        let c = CGPoint(x: RadarSpec.c, y: RadarSpec.c)
-        for blip in blips where blip.live {
-            var line = Path()
-            line.move(to: c)
-            line.addLine(to: blip.point)
-            let tone = blip.app.flagged ? palette.bad.opacity(0.45) : palette.brand.opacity(0.25)
-            context.stroke(line, with: .color(tone.color),
-                           style: StrokeStyle(lineWidth: 1 / scale, dash: [3 / scale, 7 / scale], dashPhase: -time * 12 / scale))
-        }
+    private static func width(_ text: String) -> Double {
+        ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width)
+    }
+
+    /// The name, or as much of it as reads at a glance.
+    private static func fit(_ name: String) -> String {
+        guard width(name) > 132 else { return name }
+        var short = name
+        while !short.isEmpty, width(short + "…") > 132 { short.removeLast() }
+        return short.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    private func draw(_ blips: [Blip], in context: inout GraphicsContext, scale: Double) {
         for blip in blips {
             let tone = blip.app.flagged ? palette.bad : palette.brand
-            let flash = RadarSpec.flash(blip.bearing, at: time)
-            if flash > 0 {
-                let r = blip.size + 1.5 + flash * 4
-                context.fill(Path(ellipseIn: CGRect(x: blip.point.x - r, y: blip.point.y - r, width: r * 2, height: r * 2)),
-                             with: .color(tone.opacity(0.35 * flash).color))
-            }
-            if blip.app.flagged {
-                let wave = (time / 1.8).truncatingRemainder(dividingBy: 1)
-                let r = blip.size + 3.5 + wave * 10
-                context.stroke(Path(ellipseIn: CGRect(x: blip.point.x - r, y: blip.point.y - r, width: r * 2, height: r * 2)),
-                               with: .color(palette.bad.opacity(1 - wave).color), lineWidth: 1 / scale)
-            }
             let r = blip.size
             let dot = Path(ellipseIn: CGRect(x: blip.point.x - r, y: blip.point.y - r, width: r * 2, height: r * 2))
             context.fill(dot, with: .color(tone.opacity(blip.live || blip.app.flagged ? 1 : 0.45).color))
@@ -286,7 +267,6 @@ struct NetworkScopeAtRest: View {
         RadarFrame(title: "This Mac", readout: "Network monitoring is off.", centre: { Logo(size: 44) })
     }
 }
-
 
 /// The sweep's trailing light: a conic gradient layer that Core Animation
 /// turns in the window server, so the app does no work per frame (a SwiftUI
@@ -359,6 +339,134 @@ struct RadarSweep: NSViewRepresentable {
             turn.repeatCount = .infinity
             turn.isRemovedOnCompletion = false
             gradient.add(turn, forKey: "sweep")
+        }
+    }
+}
+
+/// What moves on the network scope, played by the window server: a flare on
+/// each blip as the sweep passes it, traffic running along the links, a wave
+/// around a flagged app. The app only works when a snapshot changes them.
+struct BlipLights: NSViewRepresentable {
+    struct Light: Equatable, Identifiable {
+        var id: String
+        var point: CGPoint
+        var size: Double
+        var bearing: Double
+        var live: Bool
+        var flagged: Bool
+    }
+
+    let blips: [Light]
+    let brand: ColorValue
+    let alarm: ColorValue
+    let still: Bool
+
+    func makeNSView(context: Context) -> LightsView { LightsView() }
+
+    func updateNSView(_ view: LightsView, context: Context) { view.show(blips, brand: brand, alarm: alarm, still: still) }
+
+    final class LightsView: NSView {
+        private final class Mark {
+            let flare = CALayer(), wave = CALayer(), link = CAShapeLayer()
+            var key = ""
+        }
+
+        private var marks: [String: Mark] = [:]
+        private var blips: [Light] = []
+        private var colors: (brand: ColorValue, alarm: ColorValue)?
+        private var still = false
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func layout() {
+            super.layout()
+            arrange()
+        }
+
+        func show(_ next: [Light], brand: ColorValue, alarm: ColorValue, still: Bool) {
+            guard next != blips || colors?.brand != brand || colors?.alarm != alarm || still != self.still else { return }
+            (blips, colors, self.still) = (next, (brand, alarm), still)
+            arrange()
+        }
+
+        private func arrange() {
+            guard let layer, let colors, bounds.width > 0 else { return }
+            let scale = min(bounds.width, bounds.height) / RadarSpec.view
+            let now = Date().timeIntervalSinceReferenceDate
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            var seen: Set<String> = []
+            for blip in blips {
+                seen.insert(blip.id)
+                let mark = marks[blip.id] ?? Mark()
+                if marks[blip.id] == nil {
+                    for part in [mark.link, mark.flare, mark.wave] { layer.addSublayer(part) }
+                    marks[blip.id] = mark
+                }
+                let tone = blip.flagged ? colors.alarm : colors.brand
+                let at = CGPoint(x: blip.point.x * scale, y: blip.point.y * scale)
+                for (part, r) in [(mark.flare, blip.size + 5.5), (mark.wave, blip.size + 3.5)] {
+                    part.bounds = CGRect(x: 0, y: 0, width: r * 2 * scale, height: r * 2 * scale)
+                    part.cornerRadius = r * scale
+                    part.position = at
+                }
+                let line = CGMutablePath()
+                line.move(to: CGPoint(x: RadarSpec.c * scale, y: RadarSpec.c * scale))
+                line.addLine(to: at)
+                mark.link.path = line
+                mark.link.isHidden = !blip.live
+                mark.link.lineWidth = 1
+                mark.link.lineDashPattern = [3, 7]
+                let key = "\(tone)|\(blip.flagged)|\(blip.bearing)|\(still)"
+                guard key != mark.key else { continue }
+                mark.key = key
+                mark.link.strokeColor = tone.opacity(blip.flagged ? 0.45 : 0.3).nsColor.cgColor
+                mark.flare.backgroundColor = tone.opacity(0.4).nsColor.cgColor
+                mark.flare.opacity = 0
+                mark.wave.borderColor = tone.nsColor.cgColor
+                mark.wave.borderWidth = 1
+                mark.wave.opacity = blip.flagged && still ? 0.6 : 0
+                [mark.link, mark.flare, mark.wave].forEach { $0.removeAllAnimations() }
+                guard !still else { continue }
+                // Brightest as the edge reaches its bearing, gone 50° later.
+                let flare = CAKeyframeAnimation(keyPath: "opacity")
+                flare.values = [1, 0, 0]
+                flare.keyTimes = [0, NSNumber(value: 50.0 / 360), 1]
+                let passed = (RadarSpec.edgeBearing(at: now) - blip.bearing + 720).truncatingRemainder(dividingBy: 360) / 360
+                add(flare, to: mark.flare, seconds: RadarSpec.sweepSeconds, from: passed)
+                let run = CABasicAnimation(keyPath: "lineDashPhase")
+                run.fromValue = 0
+                run.toValue = -10
+                add(run, to: mark.link, seconds: 0.85)
+                if blip.flagged {
+                    let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity")
+                    (grow.fromValue, grow.toValue) = (1, 1.9)
+                    (fade.fromValue, fade.toValue) = (1, 0)
+                    add(grow, to: mark.wave, seconds: 1.8)
+                    add(fade, to: mark.wave, seconds: 1.8)
+                }
+            }
+            for (id, mark) in marks where !seen.contains(id) {
+                [mark.link, mark.flare, mark.wave].forEach { $0.removeFromSuperlayer() }
+                marks[id] = nil
+            }
+        }
+
+        private func add(_ animation: CAPropertyAnimation, to layer: CALayer, seconds: Double, from share: Double = 0) {
+            animation.duration = seconds
+            animation.timeOffset = share * seconds
+            animation.repeatCount = .infinity
+            animation.isRemovedOnCompletion = false
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+            layer.add(animation, forKey: animation.keyPath)
         }
     }
 }

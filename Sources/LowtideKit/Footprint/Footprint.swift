@@ -418,11 +418,25 @@ public enum Footprint {
             return result
         }
         var roots: [String] = []
-        for path in paths.sorted(by: { components($0) < components($1) }) {
-            if roots.contains(where: { CleanupFS.isInside(path, $0) }) || !CleanupFS.exists(path) { continue }
+        // Receipts list tens of thousands of files: depths are counted once,
+        // and what a root covers is remembered folder by folder.
+        var covered: [String: Bool] = [:]
+        func isCovered(_ path: String) -> Bool {
+            if let known = covered[path] { return known }
+            let parent = CleanupFS.parent(path)
+            let result = parent != path && isCovered(parent)
+            covered[path] = result
+            return result
+        }
+        let ordered = paths.map { (path: $0, depth: components($0)) }.sorted { $0.depth < $1.depth }
+        for (path, _) in ordered {
+            if isCovered(path) || !CleanupFS.exists(path) { continue }
             let parent = CleanupFS.parent(path)
             if parent != path, owned(parent) { continue }
-            if !CleanupFS.isFolder(path) || owned(path) { roots.append(path) }
+            if !CleanupFS.isFolder(path) || owned(path) {
+                roots.append(path)
+                covered[path] = true
+            }
         }
         return roots
     }
@@ -481,5 +495,12 @@ public enum Footprint {
         return CleanupFS.realPath(CleanupFS.parent(path)).map { CleanupFS.join($0, CleanupFS.name(path)) }
     }
 
-    static func components(_ path: String) -> Int { path.split(separator: "/").count }
+    static func components(_ path: String) -> Int {
+        var count = 0, previous = UInt8(ascii: "/")
+        for byte in path.utf8 {
+            if byte != UInt8(ascii: "/"), previous == UInt8(ascii: "/") { count += 1 }
+            previous = byte
+        }
+        return count
+    }
 }

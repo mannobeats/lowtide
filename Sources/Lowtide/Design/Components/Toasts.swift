@@ -70,9 +70,9 @@ struct ToastHost: View {
                     Image(systemName: toast.tone == .bad ? "exclamationmark.circle.fill" : toast.tone == .warn ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .foregroundStyle(toast.tone.color(palette).color)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(toast.title).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+                        Text(toast.title.masked).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
                         if let detail = toast.detail {
-                            Text(detail).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(3)
+                            Text(detail.masked).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(3)
                         }
                     }
                     Spacer(minLength: Space.md)

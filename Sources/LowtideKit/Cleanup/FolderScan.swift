@@ -57,11 +57,15 @@ public enum FolderScan {
         }
     }
 
-    /// Measures the entries' folders on 8 walkers, reporting each as it
-    /// finishes. Stops when `stop` says so (leaving a folder stops its walk).
+    /// The folders of `entries` that get measured.
+    public static func measurable(_ entries: [FolderEntry]) -> [String] {
+        entries.filter { $0.isDir && !$0.mount }.map(\.path)
+    }
+
+    /// Measures the entries' folders, reporting each as it finishes.
     public static func measure(_ entries: [FolderEntry], stop: @escaping @Sendable () -> Bool,
                                onMeasured: @escaping @Sendable (String, Int64) -> Void) async {
-        let folders = entries.filter { $0.isDir && !$0.mount }.map(\.path)
+        let folders = measurable(entries)
         await DiskSize.measureEach(folders, threads: 8, stop: stop) { index, bytes in onMeasured(folders[index], bytes) }
     }
 

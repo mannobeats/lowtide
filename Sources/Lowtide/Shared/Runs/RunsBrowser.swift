@@ -5,7 +5,7 @@ import SwiftUI
 /// right. Install watch shows installs only (with tool and folder filters);
 /// History shows every command and leads to Install watch for installs.
 struct RunsBrowser<Intro: View>: View {
-    enum Show: String, Hashable { case all, installs, flagged }
+    enum Show: String, Hashable { case all, installs, needs, flagged }
 
     @Environment(\.palette) private var palette
     @AppStorage private var show: Show
@@ -34,6 +34,7 @@ struct RunsBrowser<Intro: View>: View {
 
     private func matches(_ run: Run, show: Show, needle: String) -> Bool {
         if show == .installs, run.ecosystem == nil { return false }
+        if show == .needs, !RunsStore.shared.needsLook(run) { return false }
         if show == .flagged, run.verdict == .info { return false }
         if !tool.isEmpty, RunWords.manager(run) != tool { return false }
         if !folder.isEmpty, run.cwd != folder { return false }
@@ -45,15 +46,12 @@ struct RunsBrowser<Intro: View>: View {
         let shown = runs.filter { matches($0, show: show, needle: needle) }
         let selected = shown.first { $0.id == picked } ?? shown.first
         if runs.isEmpty, active.isEmpty {
-            ScrollView {
-                VStack(spacing: Space.lg) {
+            Group {
+                if installsOnly {
+                    EmptyState(emptyTitle, art: "protection", message: emptyMessage)
+                } else {
                     EmptyState(emptyTitle, symbol: "clock.arrow.circlepath", message: emptyMessage)
-                        .frame(minHeight: 260)
-                    intro.frame(maxWidth: 560)
                 }
-                .padding(.horizontal, Space.page + 4)
-                .padding(.bottom, Space.xxl)
-                .frame(maxWidth: .infinity)
             }
             .overlay(alignment: .top) { Hairline() }
         } else {
@@ -103,8 +101,9 @@ struct RunsBrowser<Intro: View>: View {
             FilterField(text: $query, prompt: "Filter commands")
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Space.xs) {
-                Segmented($show, installsOnly ? [(.all, "All"), (.flagged, "Flagged")] : [(.all, "All"), (.flagged, "Flagged")],
-                          counts: [.all: count(.all), .flagged: count(.flagged)])
+                let needs = installsOnly ? count(.needs) : 0
+                Segmented($show, [(.all, "All")] + (needs > 0 || show == .needs ? [(.needs, "To review")] : []) + [(.flagged, "Flagged")],
+                          counts: [.all: count(.all), .needs: needs, .flagged: count(.flagged)])
                 if !installsOnly {
                     Button {
                         AppModel.shared.open(.installWatch)
@@ -145,8 +144,9 @@ struct RunsBrowser<Intro: View>: View {
                 if folders.count > 1 {
                     Picker("Folder", selection: $folder) {
                         Text("Any folder").tag("")
-                        ForEach(folders, id: \.0) { Text("\($0.0) (\($0.1))").tag($0.0) }
+                        ForEach(folders, id: \.0) { Text("\(($0.0 as NSString).lastPathComponent.masked) (\($0.1))").tag($0.0) }
                     }
+                    .privacyBlur()
                 }
             }
             .labelsHidden()
@@ -177,7 +177,7 @@ struct RunsBrowser<Intro: View>: View {
                 .padding(.horizontal, Space.sm)
                 .padding(.bottom, Space.sm)
                 if shown.isEmpty {
-                    EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease", message: "Try another filter or search.")
+                    EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease", message: nil)
                         .frame(minHeight: 200)
                 }
             }
@@ -220,9 +220,10 @@ private struct RunRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .top, spacing: Space.sm + 2) {
-                VerdictDot(severity: run.verdict).padding(.top, 6).accessibilityLabel(RunWords.verdictLabel(run))
+                // Reviewed: the finding stays, its alarm doesn't.
+                VerdictDot(severity: RunsStore.shared.reviewed.contains(run.id) ? .info : run.verdict).padding(.top, 6).accessibilityLabel(RunWords.verdictLabel(run))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(RunWords.shortCommand(run.command)).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(RunWords.shortCommand(run.command)).font(.mono(.xs)).foregroundStyle(palette.ink.color).lineLimit(1).privacyBlur()
                     Text(RunWords.receiptParts(run).joined(separator: " · ")).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                         .lineLimit(1)
                 }
@@ -245,6 +246,11 @@ private struct RunRow: View {
         .contextMenu {
             Button("Copy Command") { FileActions.copy(run.command, what: "Command") }
             if let cwd = run.cwd { Button("Show Folder in Finder") { FileActions.reveal(cwd) } }
+            if run.ecosystem != nil, run.verdict == .alert {
+                Divider()
+                let done = RunsStore.shared.reviewed.contains(run.id)
+                Button(done ? "Mark as Not Reviewed" : "Mark as Reviewed") { RunsStore.shared.review([run.id], !done) }
+            }
         }
     }
 }
@@ -256,14 +262,14 @@ private struct Following: View {
 
     var body: some View {
         if !active.isEmpty {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.animation(minimumInterval: 1, paused: !WindowVisibility.shared.mainVisible)) { context in
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Following now").font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color)
                     ForEach(active) { run in
                         HStack(spacing: Space.sm + 2) {
                             ProgressView().controlSize(.mini)
                             Text(RunWords.shortCommand(run.command)).font(.mono(.xs)).foregroundStyle(palette.ink.color)
-                                .lineLimit(1)
+                                .lineLimit(1).privacyBlur()
                             Spacer(minLength: Space.sm)
                             let elapsed = UInt64(max(context.date.timeIntervalSince1970 * 1000 - Double(run.started), 0))
                             Text("\(RunWords.duration(elapsed)) · \(LowtideFormat.count(run.dests, "host")) · \(LowtideFormat.count(run.files, "file"))")

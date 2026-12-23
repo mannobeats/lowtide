@@ -3,21 +3,37 @@ import LowtideKit
 import SwiftUI
 
 /// The widgets in the menu bar: one extra status item showing one image,
-/// redrawn every second while on. A template in Mono, otherwise drawn for
+/// redrawn when a reading changes what it shows. It reads only what its
+/// widgets need, and nothing while the menu bar is out of sight (the screen
+/// asleep, a full-screen app). A template in Mono, otherwise drawn for
 /// the menu bar's current appearance. A click opens the stats popover; a
 /// right-click shows a short menu.
 final class WidgetsStatusItem: NSObject {
     static let shared = WidgetsStatusItem()
 
     private var item: NSStatusItem?
-    private var loop: Task<Void, Never>?
-    private var last: WidgetBitmap?
+    private var last: Drawn?
+    private var occlusion: NSObjectProtocol?
+
+    /// Everything the picture depends on.
+    private struct Drawn: Equatable {
+        var pieces: [WidgetDrawing.Piece]
+        var dark: Bool
+        var scale: Double
+    }
+
+    /// The strip's width when it last ran: it takes that room at once, so
+    /// the menu bar doesn't shift when the first reading arrives.
+    private static let widthKey = "widgets.width"
+    /// Clear of the neighbors, like the system's own items.
+    private static let padding: CGFloat = 6
 
     var isRunning: Bool { item != nil }
 
     func start() {
         guard item == nil else { return }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let known = UserDefaults.standard.double(forKey: Self.widthKey)
+        let item = NSStatusBar.system.statusItem(withLength: known > 0 ? known : NSStatusItem.variableLength)
         item.autosaveName = "dev.lowtide.widgets"
         if let button = item.button {
             button.target = self
@@ -28,23 +44,44 @@ final class WidgetsStatusItem: NSObject {
             button.imagePosition = .imageOnly
         }
         self.item = item
-        SystemModel.shared.retain("widgets")
-        loop = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.redraw()
-                try? await Task.sleep(for: .seconds(1))
+        SystemModel.shared.listeners["widgets"] = { [weak self] in self?.redraw() }
+        if let window = item.button?.window {
+            occlusion = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                                               object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.feed() }
             }
         }
+        feed()
+        redraw()
     }
 
     func stop() {
-        loop?.cancel()
-        loop = nil
+        SystemModel.shared.listeners["widgets"] = nil
+        if let occlusion { NotificationCenter.default.removeObserver(occlusion) }
+        occlusion = nil
         StatsPopover.shared.hide()
         if let item { NSStatusBar.system.removeStatusItem(item) }
         item = nil
         last = nil
         SystemModel.shared.release("widgets")
+    }
+
+    /// The person added, removed or changed a widget.
+    func widgetsChanged() {
+        guard item != nil else { return }
+        feed()
+        redraw()
+    }
+
+    /// Asks for readings while the strip can be seen.
+    private func feed() {
+        // A status item without a window yet counts as seen.
+        let seen = item?.button?.window?.occlusionState.contains(.visible) ?? true
+        if item != nil, seen {
+            SystemModel.shared.retain("widgets", WidgetsStore.shared.feeds)
+        } else {
+            SystemModel.shared.release("widgets")
+        }
     }
 
     /// Whether the menu bar behind the widgets is dark, as AppKit resolved it
@@ -55,15 +92,14 @@ final class WidgetsStatusItem: NSObject {
         return button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
-    /// Draws the strip now; unchanged pixels skip the status item.
+    /// Draws the strip if anything it shows changed.
     func redraw() {
         guard let item, let button = item.button else { return }
-        let store = WidgetsStore.shared
-        let scale = Double(button.window?.backingScaleFactor ?? 2)
-        let bitmap = WidgetDrawing.strip(store.resolved(), readings: WidgetDrawing.readings, dark: menuBarDark, scale: scale)
-        guard bitmap != last else { return }
-        last = bitmap
-        guard let bitmap else {
+        let next = Drawn(pieces: WidgetDrawing.pieces(WidgetsStore.shared.resolved(), readings: WidgetDrawing.readings),
+                         dark: menuBarDark, scale: Double(button.window?.backingScaleFactor ?? 2))
+        guard next != last else { return }
+        last = next
+        guard let bitmap = WidgetDrawing.strip(next.pieces, dark: next.dark, scale: next.scale) else {
             // Nothing this Mac can show (an empty list, a battery widget on a
             // desktop): a small placeholder keeps the popover reachable.
             item.length = NSStatusItem.variableLength
@@ -73,6 +109,12 @@ final class WidgetsStatusItem: NSObject {
         }
         let image = NSImage(cgImage: bitmap.image, size: bitmap.size)
         image.isTemplate = bitmap.template
+        // One layout, not two: the room first when it grows.
+        let length = (bitmap.size.width + Self.padding * 2).rounded(.up)
+        if item.length != length {
+            item.length = length
+            UserDefaults.standard.set(length, forKey: Self.widthKey)
+        }
         button.image = image
     }
 
@@ -149,11 +191,11 @@ final class StatsPopover: NSObject, NSWindowDelegate {
         let visible = screen?.visibleFrame ?? anchor
         let width = StatsPopoverView.width
         let margin = Space.sm
-        // Centred under the widgets, kept on their screen.
+        // Centered under the widgets, kept on their screen.
         let x = min(max(anchor.midX - width / 2, visible.minX + margin), visible.maxX - width - margin)
         panel.anchorTop = anchor.minY - 5
         panel.setFrame(NSRect(x: x, y: anchor.minY - 5 - panel.frame.height, width: width, height: panel.frame.height), display: false)
-        SystemModel.shared.retain("widgets.popover", [.metrics, .processes])
+        SystemModel.shared.retain("widgets.popover", StatsPopoverView.feeds)
         panel.orderFrontRegardless()
         panel.makeKey()
     }

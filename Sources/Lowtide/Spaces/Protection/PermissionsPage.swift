@@ -13,7 +13,7 @@ struct PermissionsPage: View {
             ["All", "Start at login", "Powerful", "Broken"][Self.allCases.firstIndex(of: self)!]
         }
         var title: String {
-            ["Permission map", "Login items", "Powerful apps", "Broken start-up items"][
+            ["Permissions", "Login items", "Powerful apps", "Broken start-up items"][
                 Self.allCases.firstIndex(of: self)!]
         }
         func test(_ app: MapApp) -> Bool {
@@ -43,13 +43,16 @@ struct PermissionsPage: View {
                 && (needle.isEmpty || app.name.lowercased().contains(needle)
                     || (app.bundleID ?? "").lowercased().contains(needle))
         }
+        .map { (title: ProgramNames.title($0.name), app: $0) }
+        .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        .map(\.app)
         let selected = apps.first { $0.key == selectedKey }
         let picked = apps.filter { checks.has($0.key) }
         VStack(spacing: 0) {
             PageHeader(
                 filter.title,
                 description: model.permissions.map { summary($0.apps) }
-                    ?? "Reading permissions, login items and background jobs…"
+                    ?? "Reading…"
             ) {
                 EmptyView()
             } action: {
@@ -83,7 +86,19 @@ struct PermissionsPage: View {
             .overlay(alignment: .top) { Hairline() }
         }
         .confirmation($confirm)
-        .task { await model.loadPermissions() }
+        .task {
+            takeFocus()
+            await model.loadPermissions()
+        }
+        .onChange(of: model.permissionFocus) { takeFocus() }
+    }
+
+    /// Opens the app a finding asked to show.
+    private func takeFocus() {
+        guard let key = model.permissionFocus else { return }
+        model.permissionFocus = nil
+        (filter, column, query) = (.all, nil, "")
+        selectedKey = key
     }
 
     private func summary(_ apps: [MapApp]) -> String {
@@ -161,12 +176,10 @@ struct PermissionsPage: View {
                     }
                 }
                 if model.permissions == nil {
-                    ScanningState(title: "Reading permissions, login items and background jobs…").frame(
-                        minHeight: 300)
+                    SkeletonRows(count: 12, rowHeight: 34).padding(.top, Space.lg)
                 } else if visible.isEmpty {
                     EmptyState(
-                        "Nothing matches", symbol: "line.3.horizontal.decrease",
-                        message: "Try another filter or search."
+                        "Nothing matches", symbol: "line.3.horizontal.decrease"
                     )
                     .frame(minHeight: 240)
                 }
@@ -204,7 +217,7 @@ struct PermissionsPage: View {
                 }
                 .buttonStyle(.plain)
                 .frame(width: Self.cell)
-                .help("\(col.label): \(count) apps. Click to show only them.")
+                .help("Show the \(count) apps with \(col.label)")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
             Text("Login").frame(width: Self.login).padding(.bottom, 5)
@@ -226,7 +239,7 @@ struct PermissionsPage: View {
     private func bulkButtons(_ apps: [MapApp]) -> some View {
         let kinds = PermissionBulk.allCases.filter { !$0.plan(apps).steps.isEmpty }
         if kinds.isEmpty {
-            Text("macOS only lets System Settings remove these.").font(.ui(.xs)).foregroundStyle(
+            Text("Only System Settings can remove these.").font(.ui(.xs)).foregroundStyle(
                 palette.ink3.color)
         }
         if PermissionBulk.revoke.plan(apps).skipped > 0 {
@@ -330,9 +343,9 @@ enum PermissionBulk: CaseIterable, Hashable {
     }
     var note: String {
         switch self {
-        case .revoke: "The apps will ask again the next time they need them."
-        case .stop: "Stopped agents can be allowed again from the app's panel."
-        case .trash: "Their plists go to the Trash; put them back from there to undo."
+        case .revoke: "The apps can ask again."
+        case .stop: "Allow them again from the app's panel."
+        case .trash: "Put them back from the Trash to undo."
         }
     }
 
@@ -384,7 +397,7 @@ enum PermissionBulk: CaseIterable, Hashable {
             }
         let rest =
             skipped > 0
-            ? " \(skipped) more can only be changed in System Settings or one at a time with your password."
+            ? " \(skipped) more need System Settings or your password."
             : ""
         return "\(what) across \(LowtideFormat.count(apps.count, "app")).\(rest)"
     }
@@ -411,7 +424,8 @@ private struct MapRow: View {
                         palette.ink4.color
                     ).frame(width: 16)
                 }
-                name.lineLimit(1).truncationMode(.tail)
+                // An agent without an app is named by its own id, often a person's or a project's.
+                if app.path == nil { name.lineLimit(1).privacyBlur() } else { name.lineLimit(1).truncationMode(.tail) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, Space.sm)
@@ -446,25 +460,29 @@ private struct MapRow: View {
     }
 
     @ViewBuilder private var name: some View {
+        let title = ProgramNames.title(app.name)
         if app.broken {
             Text(
-                "\(Text(app.name).foregroundStyle(palette.bad.color))\(Text(" · broken start-up item").font(.ui(.xs)).foregroundStyle(palette.ink3.color))"
+                "\(Text(title).foregroundStyle(palette.bad.color))\(Text(" · broken start-up item").font(.ui(.xs)).foregroundStyle(palette.ink3.color))"
             )
         } else if !app.installed {
             // Gone, with grants macOS keeps: inert, so quiet.
             Text(
-                "\(Text(app.name).foregroundStyle(palette.ink3.color))\(Text(" · app is gone").font(.ui(.xs)).foregroundStyle(palette.ink4.color))"
+                "\(Text(title).foregroundStyle(palette.ink3.color))\(Text(" · app is gone").font(.ui(.xs)).foregroundStyle(palette.ink4.color))"
             )
+        } else if app.path == nil, let raw = ProgramNames.raw(app.name) {
+            // No app to show an icon for: the id tells two agents apart.
+            Text("\(Text(title).foregroundStyle(palette.ink.color))\(Text("  \(raw)").font(.mono(.xxs)).foregroundStyle(palette.ink4.color))")
         } else {
-            Text(app.name).foregroundStyle(palette.ink.color)
+            Text(title).foregroundStyle(palette.ink.color)
         }
     }
 
     @ViewBuilder
     private func cell(on: Bool, strong: Bool) -> some View {
         if on {
-            // A filled dot: granted. Powerful grants read a step louder.
-            Circle().fill((strong ? palette.ink : palette.ink3).color).frame(width: 8, height: 8)
+            // A filled dot: granted. Powerful grants take the space's color.
+            Circle().fill((strong ? palette.place(290) : palette.ink3).color).frame(width: 8, height: 8)
         } else {
             Rectangle().fill(palette.lineStrong.color).frame(width: 8, height: 1)
         }
@@ -493,11 +511,11 @@ private struct AccessNotice: View {
         HStack(spacing: Space.md) {
             Image(systemName: "lock.shield").foregroundStyle(palette.warn.color)
             Text(
-                "Privacy permissions are hidden until Lowtide has Full Disk Access. Start-up items are shown either way."
+                "Privacy permissions need Full Disk Access."
             )
             .font(.ui(.sm)).foregroundStyle(palette.ink2.color)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Open Full Disk Access") { NSWorkspace.shared.open(PermissionMap.settingsURL("disk")) }
+            Button("Open Settings") { NSWorkspace.shared.open(PermissionMap.settingsURL("disk")) }
                 .buttonStyle(.lowtide(.secondary, size: .small))
             Button("Rescan") { Task { await ProtectionModel.shared.loadPermissions(force: true) } }
                 .buttonStyle(.lowtide(.quiet, size: .small))

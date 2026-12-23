@@ -25,13 +25,15 @@ public struct InstalledApp: Codable, Sendable, Identifiable, Hashable {
     public var source: Source
     public var brewToken: String?
     public var bytes: Int64?
-    /// When it was last opened, from its Spotlight metadata.
+    /// When it last ran, as far as the Mac can tell.
     public var lastUsed: Date?
+    /// When it came to this Mac.
+    public var added: Date?
     /// Apple's own apps and Lowtide itself can't be removed here.
     public var protected: Bool
 
     public init(name: String, bundleID: String?, version: String?, path: String, source: Source,
-                brewToken: String?, bytes: Int64? = nil, lastUsed: Date? = nil, protected: Bool) {
+                brewToken: String?, bytes: Int64? = nil, lastUsed: Date? = nil, added: Date? = nil, protected: Bool) {
         self.name = name
         self.bundleID = bundleID
         self.version = version
@@ -40,14 +42,18 @@ public struct InstalledApp: Codable, Sendable, Identifiable, Hashable {
         self.brewToken = brewToken
         self.bytes = bytes
         self.lastUsed = lastUsed
+        self.added = added
         self.protected = protected
     }
 
-    /// Not opened for three months (or never, as far as Spotlight knows).
+    /// On the Mac for three months and not opened in that time.
     public func unused(now: Date = .now) -> Bool {
-        guard let lastUsed else { return true }
-        return now.timeIntervalSince(lastUsed) > 90 * 86_400
+        guard let latest = [lastUsed, added].compactMap(\.self).max() else { return true }
+        return now.timeIntervalSince(latest) > 90 * 86_400
     }
+
+    /// What it looked like when it was measured.
+    public var sizeMark: String { version ?? "" }
 }
 
 /// Lists the apps in Applications at once, then measures size and last use.
@@ -73,17 +79,35 @@ public enum InstalledApps {
             path: url.path,
             source: source,
             brewToken: token,
+            added: added(url.path),
             protected: AppBundles.isProtected(url, bundleID: info?.bundleID)
         )
     }
 
-    /// When the app was last opened. Spotlight's metadata store, read in
-    /// process (no `mdls` per app).
-    public static func lastUsed(_ path: String) -> Date? {
-        guard let item = MDItemCreate(nil, path as CFString),
-              let value = MDItemCopyAttribute(item, kMDItemLastUsedDate)
-        else { return nil }
-        return value as? Date
+    /// When the app last ran. Spotlight only knows launches from Finder and
+    /// the Dock, and forgets them when its index is rebuilt, so what the app
+    /// writes when it runs counts too.
+    public static func lastUsed(_ path: String, bundleID: String?, home: String = Paths.home.path) -> Date? {
+        var dates: [Date] = []
+        if let item = MDItemCreate(nil, path as CFString),
+           let date = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date { dates.append(date) }
+        if let bundleID { dates += traces(bundleID, home: home) }
+        // A clock set wrong once must not make an app used forever.
+        return dates.filter { $0 <= .now }.max()
+    }
+
+    /// When the files an app writes while running last changed. Containers
+    /// are left alone: looking inside makes macOS ask.
+    static func traces(_ bundleID: String, home: String) -> [Date] {
+        ["Preferences/\(bundleID).plist", "Saved Application State/\(bundleID).savedState", "HTTPStorages/\(bundleID)",
+         "HTTPStorages/\(bundleID)/httpstorages.sqlite", "Caches/\(bundleID)", "Caches/\(bundleID)/Cache.db"]
+            .compactMap { CleanupFS.modified("\(home)/Library/\($0)") }
+    }
+
+    /// When the bundle was put in its folder.
+    public static func added(_ path: String) -> Date? {
+        let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.addedToDirectoryDateKey, .creationDateKey])
+        return values?.addedToDirectoryDate ?? values?.creationDate
     }
 
     /// App file name → cask token, for apps Homebrew installed.

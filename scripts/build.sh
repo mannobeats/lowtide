@@ -46,7 +46,7 @@ rsync -a --delete --exclude AppIcon.icns --exclude Assets.car Resources/ "$APP/C
 
 # Helpers built by their own scripts (dictation, privileged helper).
 if [[ $VOICE == 1 ]]; then zsh scripts/build-voice.sh; fi
-HELPERS=$HOME/Library/Developer/Lowtide/helpers
+HELPERS=${LOWTIDE_HELPERS:-$HOME/Library/Developer/Lowtide/helpers}
 if [[ -d $HELPERS ]]; then rsync -a --delete $HELPERS/ "$APP/Contents/Helpers/"; fi
 if [[ -d Support/LaunchDaemons ]]; then mkdir -p "$APP/Contents/Library/LaunchDaemons"; cp Support/LaunchDaemons/*.plist "$APP/Contents/Library/LaunchDaemons/"; fi
 

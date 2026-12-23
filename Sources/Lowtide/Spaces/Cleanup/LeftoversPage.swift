@@ -1,181 +1,6 @@
 import LowtideKit
 import SwiftUI
 
-/// What deleted apps left: their files, and the grants and start-up items
-/// macOS still keeps for them. Scanned once at launch (the sidebar's
-/// count) and again when the page asks.
-@Observable
-final class LeftoversStore {
-    static let shared = LeftoversStore()
-
-    private(set) var leftovers: [Leftover] = []
-    private(set) var context = LeftoverScanner.Context()
-    private(set) var scanning = false
-    private(set) var scanned: Date?
-    private(set) var gone: GonePermissions?
-    private(set) var goneScanning = false
-    var checks = Checks<String>()
-    var selectedID: String?
-    private var maps: [String: FootprintModel] = [:]
-
-    static let prompt = "Lowtide needs your password to move files a deleted app installed to the Trash."
-
-    /// Both scans, quietly: the launch run and the page's first visit.
-    func refresh(quiet: Bool = true, loginItems: Bool = false) {
-        scan(quiet: quiet)
-        scanPermissions(loginItems: loginItems || gone?.loginItemsRead != nil)
-    }
-
-    func startIfStale() {
-        if scanned.map({ Date().timeIntervalSince($0) > 300 }) ?? true { refresh() }
-    }
-
-    func scan(quiet: Bool) {
-        guard !scanning else { return }
-        scanning = true
-        let work: @MainActor (Jobs.Job?) async -> Void = { [self] job in
-            defer { scanning = false }
-            let found = await LeftoverScanner.scan()
-            context = found
-            leftovers = found.leftovers
-            maps = [:]
-            checks.ids.formIntersection(Set(found.leftovers.map(\.id)))
-            if let id = selectedID, !found.leftovers.contains(where: { $0.id == id }) { selectedID = nil }
-            scanned = Date()
-            updateBadge()
-            // Containers are measured only when opened: reading inside one
-            // makes macOS ask for access to other apps' data at every launch.
-            let paths = found.leftovers.flatMap { leftover in LeftoverScanner.measurable(leftover).map { (leftover.id, $0) } }
-            var sums: [String: Int64] = [:]
-            var done = 0
-            for await (index, bytes) in SizeStream.measure(paths.map(\.1), width: 8) {
-                let id = paths[index].0
-                sums[id, default: 0] += bytes ?? 0
-                done += 1
-                job?.progress = Double(done) / Double(max(paths.count, 1))
-                if let at = leftovers.firstIndex(where: { $0.id == id }) { leftovers[at].bytes = sums[id] }
-            }
-        }
-        if quiet {
-            Task { await work(nil) }
-        } else {
-            Jobs.shared.start("Looking for leftovers", page: .leftovers) { job in await work(job) }
-        }
-    }
-
-    func scanPermissions(loginItems: Bool) {
-        guard !goneScanning else { return }
-        goneScanning = true
-        Task {
-            gone = await LeftoverPermissions.scan(includeLoginItems: loginItems)
-            goneScanning = false
-            updateBadge()
-        }
-    }
-
-    /// The sidebar counts what Leftovers would show: apps' files and gone
-    /// apps' grants and start-up items; amber when one fails at login.
-    func updateBadge() {
-        let count = leftovers.count + (gone?.apps.count ?? 0)
-        SidebarBadges.shared.counts[.leftovers] = count > 0 ? count : nil
-        if gone?.apps.contains(where: { !$0.startup.isEmpty }) == true {
-            SidebarBadges.shared.warning.insert(.leftovers)
-        } else {
-            SidebarBadges.shared.warning.remove(.leftovers)
-        }
-    }
-
-    func map(for leftover: Leftover) -> FootprintModel {
-        if let known = maps[leftover.id] { return known }
-        let context = self.context
-        let model = FootprintModel(locate: { await Footprint.locate(LeftoverScanner.subject(for: leftover, in: context)) },
-                                   remove: { paths, _ in await Footprint.remove(paths, prompt: Self.prompt) })
-        maps[leftover.id] = model
-        return model
-    }
-
-    func forget(_ ids: [String]) {
-        let gone = Set(ids)
-        leftovers.removeAll { gone.contains($0.id) }
-        checks.ids.subtract(gone)
-        for id in ids { maps[id] = nil }
-        if let id = selectedID, gone.contains(id) { selectedID = nil }
-        updateBadge()
-    }
-
-    /// Several leftovers in one removal, so root-owned files ask for the
-    /// password once. Each is gone when its own files are.
-    func remove(_ list: [Leftover]) {
-        Jobs.shared.start("Removing \(LowtideFormat.count(list.count, "leftover"))", page: .leftovers) { [self] job in
-            var plans: [(Leftover, [Footprint.Item])] = []
-            for (index, leftover) in list.enumerated() {
-                try Task.checkCancellation()
-                job.detail = "Mapping \(leftover.name)"
-                job.progress = Double(index) / Double(list.count) * 0.8
-                plans.append((leftover, await Footprint.locate(LeftoverScanner.subject(for: leftover, in: context))))
-            }
-            var paths: [String] = []
-            for (leftover, items) in plans {
-                for path in leftover.paths + items.filter(\.preselected).map(\.path) where !paths.contains(path) { paths.append(path) }
-            }
-            job.detail = "Moving to the Trash"
-            job.progress = 0.85
-            let result = await Footprint.remove(paths, prompt: Self.prompt)
-            let removed = Set(result.removed)
-            let done = plans.filter { leftover, _ in leftover.paths.allSatisfy { removed.contains($0) || !CleanupFS.exists($0) } }.map(\.0)
-            let bytes = plans.filter { done.map(\.id).contains($0.0.id) }.reduce(Int64(0)) { $0 + ($1.0.bytes ?? 0) }
-            forget(done.map(\.id))
-            let stayed = list.filter { leftover in !done.contains { $0.id == leftover.id } }
-            Clean.Removal.report(moved: result.removed.count, bytes: bytes,
-                                 refused: stayed.map { ($0.name, "some files stayed, open it to see which") },
-                                 undo: result.undo, restored: { [self] in scan(quiet: true) })
-        }
-    }
-
-    // MARK: Permissions
-
-    func revoke(_ app: GoneApp) {
-        guard let id = app.bundleID else { return }
-        Jobs.shared.start("Removing \(app.name)'s grants", page: .leftovers, success: "Removed \(app.name)'s grants") { [self] _ in
-            try await LeftoverPermissions.revoke(service: "All", bundleID: id)
-            scanPermissions(loginItems: gone?.loginItemsRead != nil)
-        }
-    }
-
-    func removeStartup(_ items: [GoneApp.Startup]) {
-        Jobs.shared.start("Removing \(LowtideFormat.count(items.count, "start-up item"))", page: .leftovers) { [self] _ in
-            let result = await LeftoverPermissions.remove(items)
-            Clean.Removal.report(moved: result.removed.count, bytes: 0, refused: result.failed.map { (Clean.tilde($0.path), $0.reason) },
-                                 undo: result.undo, restored: { [self] in scanPermissions(loginItems: false) })
-            scanPermissions(loginItems: gone?.loginItemsRead != nil)
-        }
-    }
-
-    /// Every grant that can be reset and every broken start-up item, with
-    /// one password prompt for those in /Library.
-    func cleanAll() {
-        let apps = gone?.apps ?? []
-        Jobs.shared.start("Cleaning up after deleted apps", page: .leftovers) { [self] job in
-            var failures = 0
-            for (index, app) in apps.enumerated() where app.grants.contains(where: \.revocable) {
-                job.detail = app.name
-                job.progress = Double(index) / Double(max(apps.count, 1))
-                if let id = app.bundleID {
-                    do { try await LeftoverPermissions.revoke(service: "All", bundleID: id) } catch { failures += 1 }
-                }
-            }
-            let startup = apps.flatMap(\.startup)
-            var result = Footprint.RemoveResult()
-            if !startup.isEmpty { result = await LeftoverPermissions.remove(startup) }
-            failures += result.failed.count
-            Toasts.shared.show(failures == 0 ? "Cleaned up after \(LowtideFormat.count(apps.count, "deleted app"))"
-                               : "\(failures) couldn't be removed here", detail: failures > 0 ? "Open Privacy & Security for those." : nil,
-                               tone: failures > 0 ? .warn : .ok)
-            scanPermissions(loginItems: gone?.loginItemsRead != nil)
-        }
-    }
-}
-
 /// Leftovers: what deleted apps left, as files (with the footprint map of
 /// each) and as permissions and start-up items.
 struct LeftoversPage: View {
@@ -190,7 +15,7 @@ struct LeftoversPage: View {
         // Opened from the sidebar: land where there's something to clean.
         let tab = asked ?? (store.leftovers.isEmpty && !(store.gone?.apps.isEmpty ?? true) ? .permissions : .files)
         let tabs = Segmented(Binding(get: { tab }, set: { asked = $0 }),
-                             [(.files, "Files"), (.permissions, "Permissions & start-up items")],
+                             [(.files, "Files"), (.permissions, "Permissions")],
                              counts: [.files: store.leftovers.count, .permissions: store.gone?.apps.count ?? 0])
         Group {
             switch tab {
@@ -220,143 +45,176 @@ private struct LeftoverFiles<Tabs: View>: View {
                 switch sort {
                 case .name: a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
                 case .recent: (a.modified ?? .distantPast) > (b.modified ?? .distantPast)
-                case .size: (a.bytes ?? 0) > (b.bytes ?? 0)
+                case .size: (a.bytes ?? 0, b.name) > (b.bytes ?? 0, a.name)
                 }
             }
     }
 
+    private func bytes(_ list: [Leftover]) -> Int64 { list.compactMap(\.bytes).reduce(0, +) }
+
     var body: some View {
         let visible = self.visible
         let order = visible.map(\.id)
-        let total = store.leftovers.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
-        let description = store.scanned == nil ? "Looking for files of apps that are gone"
-            : store.leftovers.isEmpty ? "No files left by deleted apps"
-            : "\(LowtideFormat.count(store.leftovers.count, "deleted app")) left \(LowtideFormat.bytes(total)) behind"
+        let total = bytes(store.leftovers)
+        let description = store.scanned == nil ? "Comparing your Library with the apps you have"
+            : store.leftovers.isEmpty ? "Nothing left behind"
+            : total == 0 ? "\(LowtideFormat.count(store.leftovers.count, "deleted app")) left files behind"
+            : "\(LowtideFormat.count(store.leftovers.count, "deleted app")) left \(LowtideFormat.bytes(total))\(store.measuring.isEmpty ? "" : " so far")"
         VStack(spacing: 0) {
             PageHeader("Leftovers", description: description) { tabs } action: {
-                IconButton("arrow.clockwise", help: "Scan again") { store.refresh(quiet: false) }.disabled(store.scanning)
+                IconButton("arrow.clockwise", help: store.scanning ? "Looking" : "Look again") { store.refresh(quiet: false) }.disabled(store.scanning)
             }
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    VStack(spacing: Space.sm) {
-                        HStack {
-                            FilterField(text: $query, prompt: "Search leftovers or bundle ids")
-                            Spacer(minLength: 0)
-                        }
-                        HStack {
-                            Segmented($sort, [(.size, "Largest"), (.recent, "Recent"), (.name, "Name")])
-                            Spacer()
-                        }
-                    }
-                    .padding(.horizontal, Space.md).padding(.top, Space.md).padding(.bottom, Space.sm)
-                    if !visible.isEmpty {
-                        Clean.SelectAll(state: store.checks.state(of: order),
-                                        text: "\(visible.count) shown · \(LowtideFormat.bytes(visible.map(\.bytes).reduce(Int64(0)) { $0 + ($1 ?? 0) }))",
-                                        onChange: { store.checks.set(order, on: $0) })
-                            .hairline(.top)
-                    }
+            if store.scanned != nil, store.leftovers.isEmpty {
+                EmptyState("Nothing left behind", art: "cleanup", message: "Everything in your Library belongs to an app that’s here.").hairline(.top)
+            } else {
+                SplitList(query: $query, searchPrompt: "Search leftovers",
+                          selectAll: visible.isEmpty ? nil : (store.checks.state(of: order), LowtideFormat.count(visible.count, "app") + (bytes(visible) > 0 ? " · \(LowtideFormat.bytes(bytes(visible)))" : ""),
+                                                              { store.checks.set(order, on: store.checks.state(of: order) != .on) })) {
+                    Segmented($sort, [(.size, "Largest"), (.recent, "Recent"), (.name, "Name")])
+                } list: {
                     list(visible, order: order)
-                    let chosen = visible.filter { store.checks.has($0.id) }
-                    if !chosen.isEmpty {
-                        HStack(spacing: Space.sm) {
-                            Text("\(LowtideFormat.count(chosen.count, "leftover")) selected").font(.ui(.xs, .medium)).foregroundStyle(palette.ink.color)
-                            Spacer()
-                            Button("Clear") { store.checks.clear() }.buttonStyle(.lowtide(.quiet, size: .small))
-                            Button("Remove") { confirm = request(chosen) }.buttonStyle(.lowtide(.destructive, size: .small))
-                        }
-                        .padding(.horizontal, Space.md).frame(height: 42)
-                        .hairline(.top)
-                    }
+                } detail: {
+                    detail(visible)
                 }
-                .frame(width: 340)
-                .hairline(.trailing)
-                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .hairline(.top)
         }
         .confirmation($confirm)
         .modifier(Clean.Keys(space: nil, delete: {
             let chosen = visible.filter { store.checks.has($0.id) }
             if !chosen.isEmpty { confirm = request(chosen) }
         }))
+        .onExitCommand { if store.selectedID != nil { close() } else { store.checks.clear() } }
     }
 
-    @ViewBuilder
+    private func close() { withAnimation(Motion.base) { store.selectedID = nil } }
+
     private func list(_ visible: [Leftover], order: [String]) -> some View {
-        if store.scanned == nil {
-            ScanningState(title: "Comparing your Library with the apps you have")
-        } else if visible.isEmpty {
-            EmptyState("Nothing left behind", symbol: "checkmark.circle",
-                       message: query.isEmpty ? "Every settings file and cache belongs to an app that's still here." : "Nothing matches.")
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(visible) { leftover in
-                        Clean.CheckRow(checked: store.checks.has(leftover.id), selected: store.selectedID == leftover.id,
-                                       label: "Select \(leftover.name)",
-                                       onCheck: { store.checks.toggle(leftover.id, in: order) },
-                                       onSelect: { store.selectedID = leftover.id }) {
-                            Clean.Tile(glyph: "leftovers", size: 26)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(leftover.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                                Text("\(Text(leftover.id).font(.mono(.xxs)))\(leftover.modified.map { " · " + $0.formatted(date: .abbreviated, time: .omitted) } ?? "")")
-                                    .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer(minLength: Space.xs)
-                            // Unmeasured: only a sandbox container, sized once opened.
-                            Clean.SizeLabel(bytes: leftover.bytes).frame(width: 64, alignment: .trailing)
-                        } menu: {
-                            Button(leftover.byName ? "Copy Path" : "Copy Bundle ID") { Files.copy(leftover.byName ? leftover.paths[0] : leftover.id) }
-                            Button("Show in Finder") { Files.reveal(leftover.paths) }
-                            Divider()
-                            let targets = store.checks.targets(leftover.id, in: order)
-                            Button(targets.count > 1 ? "Remove \(targets.count) Leftovers…" : "Remove…", role: .destructive) {
-                                confirm = request(store.leftovers.filter { targets.contains($0.id) })
-                            }
-                        }
-                        Hairline(inset: 42)
-                    }
-                }
+        let chosen = visible.filter { store.checks.has($0.id) }
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(visible) { leftover in row(leftover, order: order) }
             }
+            .padding(.vertical, Space.xs)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !chosen.isEmpty {
+                SelectionBar(count: chosen.count, noun: "app", status: LowtideFormat.bytes(bytes(chosen)), clear: { store.checks.clear() }) {
+                    Button("Move to Trash") { confirm = request(chosen) }.buttonStyle(.lowtide(.destructive, size: .small))
+                }
+                .padding(Space.sm)
+            }
+        }
+        .overlay {
+            if store.scanned == nil {
+                SkeletonRows(count: 8, rowHeight: 44).frame(maxHeight: .infinity, alignment: .top)
+            } else if visible.isEmpty {
+                EmptyState("No matches", symbol: "magnifyingglass")
+            }
+        }
+        .animation(Motion.spring, value: chosen.isEmpty)
+    }
+
+    private func row(_ leftover: Leftover, order: [String]) -> some View {
+        SplitRow(checked: store.checks.has(leftover.id), checkLabel: "Select \(leftover.name)", selected: store.selectedID == leftover.id,
+                 onCheck: { store.checks.toggle(leftover.id, in: order) },
+                 onSelect: { withAnimation(Motion.base) { store.selectedID = leftover.id } }) {
+            Clean.Tile(glyph: "leftovers", size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(leftover.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
+                Text(leftover.modified.map { Clean.relative($0) } ?? LowtideFormat.count(leftover.paths.count, "item"))
+                    .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+            }
+            Spacer(minLength: Space.xs)
+            Clean.SizeLabel(bytes: leftover.bytes, measuring: store.measuring.contains(leftover.id))
+        }
+        .help(leftover.modified.map { "Last changed \(LowtideFormat.ago($0))" } ?? "")
+        .contextMenu { menu(leftover, order: order) }
+    }
+
+    @ViewBuilder private func menu(_ leftover: Leftover, order: [String]) -> some View {
+        Button("Show in Finder") { Files.reveal(leftover.paths) }
+        Button(leftover.byName ? "Copy Path" : "Copy Bundle ID") { Files.copy(leftover.byName ? leftover.paths[0] : leftover.id) }
+        Divider()
+        let targets = store.checks.targets(leftover.id, in: order)
+        Button(targets.count > 1 ? "Move \(targets.count) Leftovers to Trash…" : "Move to Trash…", role: .destructive) {
+            confirm = request(store.leftovers.filter { targets.contains($0.id) })
         }
     }
 
-    @ViewBuilder private var detail: some View {
+    @ViewBuilder private func detail(_ visible: [Leftover]) -> some View {
         if let leftover = store.leftovers.first(where: { $0.id == store.selectedID }) {
             let map = store.map(for: leftover)
-            FootprintMap(model: map, subject: "what \(leftover.name) left", onRemoved: { result, bytes in
-                Clean.Removal.report(moved: result.removed.count, bytes: bytes, refused: result.failed.map { (Clean.tilde($0.path), $0.reason) },
+            FootprintMap(model: map, name: "what \(leftover.name) left", onRemoved: { result, bytes in
+                Clean.Removal.report(moved: result.removed.count, bytes: bytes,
+                                     refused: result.failed.map { (Clean.shown(CleanupFS.name($0.path), "An item"), $0.reason) },
                                      undo: result.undo, restored: { map.reload() })
                 if leftover.paths.allSatisfy({ result.removed.contains($0) || !CleanupFS.exists($0) }) { store.forget([leftover.id]) }
-            }) {
-                HStack(alignment: .top, spacing: Space.lg) {
-                    Clean.Tile(glyph: "leftovers", size: 44)
+            }, onClose: close) {
+                HStack(alignment: .center, spacing: Space.lg) {
+                    Clean.Tile(glyph: "leftovers", size: 52)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(leftover.name).font(.title(.lg)).foregroundStyle(palette.ink.color).lineLimit(1)
-                        Text(leftover.id).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).textSelection(.enabled)
-                        Text(leftover.byName
-                             ? "No app, plug-in or tool on this Mac goes by this name, and nothing has changed in it for a week."
-                             : "The app is gone; these files were named after it.")
-                            .font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.top, 4)
+                        Text(leftover.byName ? "No app goes by this name" : leftover.id)
+                            .font(leftover.byName ? .ui(.xs) : .mono(.xxs)).foregroundStyle(palette.ink3.color).textSelection(.enabled)
+                        if let modified = leftover.modified {
+                            Text("Last changed \(modified.formatted(date: .long, time: .omitted))").font(.ui(.xs)).foregroundStyle(palette.ink4.color)
+                        }
                     }
                 }
             }
             .id(leftover.id)
+            .transition(.opacity)
+        } else if store.scanned == nil || (bytes(visible) == 0 && !store.measuring.isEmpty) {
+            SpaceMapSkeleton().padding(Space.lg)
+        } else if !visible.isEmpty {
+            overview(visible).transition(.opacity)
         } else {
-            EmptyState("Select a leftover", symbol: "sidebar.left",
-                       message: "Pick one to see everything the deleted app left: settings, caches, containers, logs and web data, found by its bundle id and name.")
+            Color.clear
         }
     }
 
+    /// Every deleted app by what it left, and the one action for all.
+    private func overview(_ visible: [Leftover]) -> some View {
+        let biggest = Double(max(visible.compactMap(\.bytes).max() ?? 1, 1))
+        let floor = biggest * 0.002
+        let tiles = visible.prefix(80).map { leftover in
+            MapTile(id: leftover.id, name: leftover.name, bytes: leftover.bytes, weight: max(Double(leftover.bytes ?? 0), floor),
+                    look: store.checks.has(leftover.id) ? .chosen : .lit((Double(leftover.bytes ?? 0) / biggest).squareRoot()),
+                    path: leftover.paths.first, live: store.measuring.contains(leftover.id),
+                    note: leftover.modified.map { "Last changed \(LowtideFormat.ago($0))" })
+        }
+        return VStack(alignment: .leading, spacing: Space.lg) {
+            HStack(alignment: .center, spacing: Space.md) {
+                Text(LowtideFormat.bytes(bytes(visible))).font(.title(.display)).tracking(-1).monospacedDigit().foregroundStyle(palette.ink.color)
+                    .contentTransition(.numericText()).lineLimit(1).fixedSize()
+                Text("from \(LowtideFormat.count(visible.count, "deleted app"))").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    .lineLimit(2)
+                Spacer(minLength: Space.sm)
+                Button("Remove all") { confirm = request(visible) }.buttonStyle(.secondary).fixedSize().disabled(store.scanning)
+            }
+            SpaceMap(Array(tiles), caption: "Pick one to see its files") { tile, _ in
+                if NSEvent.modifierFlags.contains(.command) {
+                    store.checks.toggle(tile.id, in: visible.map(\.id), shift: false)
+                } else {
+                    withAnimation(Motion.base) { store.selectedID = tile.id }
+                }
+            } menu: { tile in
+                if let leftover = visible.first(where: { $0.id == tile.id }) { menu(leftover, order: visible.map(\.id)) }
+            }
+        }
+        .padding(Space.lg)
+    }
+
     private func request(_ list: [Leftover]) -> ConfirmRequest {
-        let names = list.prefix(3).map(\.name).formatted(.list(type: .and)) + (list.count > 3 ? " and \(list.count - 3) more" : "")
-        return ConfirmRequest(
+        ConfirmRequest(
             title: list.count == 1 ? "Remove what \(list[0].name) left?" : "Remove \(list.count) leftovers?",
-            message: "\(names), with \(list.count == 1 ? "its" : "their") settings, caches and support files (\(LowtideFormat.bytes(list.map(\.bytes).reduce(Int64(0)) { $0 + ($1 ?? 0) })) and more found by name). Everything goes to the Trash, so you can restore it until you empty it; files shared with other products are kept.",
+            message: "\(appsNames(list.map(\.name))): settings, caches and support files go to the Trash. Files other apps share stay.",
             confirm: "Move to Trash") { store.remove(list) }
     }
 }
 
+/// What macOS still holds for deleted apps: privacy grants and things that
+/// start with the Mac.
 private struct LeftoverPermissionsView<Tabs: View>: View {
     @Environment(\.palette) private var palette
     let store: LeftoversStore
@@ -366,41 +224,46 @@ private struct LeftoverPermissionsView<Tabs: View>: View {
     var body: some View {
         let apps = store.gone?.apps ?? []
         let broken = apps.flatMap(\.startup).count
-        let description = store.gone == nil ? "Reading Privacy & Security and start-up items"
-            : apps.isEmpty ? (store.gone?.grantsReadable == false ? "No start-up items left by deleted apps" : "No permissions or start-up items left by deleted apps")
-            : "\(LowtideFormat.count(apps.count, "deleted app")) still \(apps.count == 1 ? "has" : "have") permissions or start-up items" + (broken > 0 ? ", \(broken) failing at login" : "")
+        let description: String? = store.gone == nil ? "Reading permissions and start-up items"
+            : apps.isEmpty ? (store.gone?.grantsReadable == false ? nil : "Nothing left behind")
+            : "\(LowtideFormat.count(apps.count, "deleted app")) still \(apps.count == 1 ? "has" : "have") permissions"
+                + (broken > 0 ? ", \(broken) \(broken == 1 ? "fails" : "fail") at login" : "")
         VStack(spacing: 0) {
             PageHeader("Leftovers", description: description) { tabs } action: {
+                IconButton("arrow.clockwise", help: store.goneScanning ? "Looking" : "Look again") {
+                    store.scanPermissions(loginItems: store.gone?.loginItemsRead != nil)
+                }
+                .disabled(store.goneScanning)
                 if !apps.isEmpty {
                     Button("Clean up all") {
                         confirm = ConfirmRequest(
                             title: "Clean up after \(LowtideFormat.count(apps.count, "deleted app"))?",
-                            message: "Their Privacy grants are reset and their broken start-up items move to the Trash. Items in /Library ask for your password once. Grants held by a path stay: only System Settings removes those.",
+                            message: "Permissions are reset and broken start-up items go to the Trash.",
                             confirm: "Clean Up") { store.cleanAll() }
                     }
                     .buttonStyle(.primary)
                 }
-                IconButton("arrow.clockwise", help: "Scan again") { store.scanPermissions(loginItems: store.gone?.loginItemsRead != nil) }
-                    .disabled(store.goneScanning)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    notes
                     if store.gone == nil {
-                        ScanningState(title: "Reading Privacy & Security and start-up items").frame(minHeight: 260)
+                        SkeletonRows(count: 6, rowHeight: 56).card()
+                    } else if apps.isEmpty, store.gone?.grantsReadable == false {
+                        // Not having looked isn't the same as finding nothing.
+                        EmptyState("Permissions of deleted apps", art: "cleanup", message: "macOS shows them once Lowtide has Full Disk Access.") { unread }
+                            .frame(minHeight: 380)
                     } else if apps.isEmpty {
-                        EmptyState("Nothing left behind", symbol: "checkmark.circle",
-                                   message: store.gone?.grantsReadable == false
-                                       ? "No deleted app starts with your Mac. Their Privacy grants show here once Full Disk Access is allowed."
-                                       : "No deleted app still has a permission or starts with your Mac.").frame(minHeight: 260)
+                        EmptyState("Nothing left behind", art: "cleanup", message: "No deleted app still has a permission or starts with your Mac.") { unread }
+                            .frame(minHeight: 380)
                     } else {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(apps) { app in
                                 row(app)
-                                if app.id != apps.last?.id { Hairline(inset: 56) }
+                                if app.id != apps.last?.id { Hairline(inset: 60) }
                             }
                         }
                         .card()
+                        HStack(spacing: Space.sm) { unread }
                     }
                 }
                 .padding(.horizontal, Space.page + 4).padding(.top, Space.xs).padding(.bottom, Space.page * 2)
@@ -411,60 +274,37 @@ private struct LeftoverPermissionsView<Tabs: View>: View {
         .confirmation($confirm)
     }
 
-    @ViewBuilder private var notes: some View {
+    /// What couldn't be looked at yet, each with the way to allow it.
+    @ViewBuilder private var unread: some View {
         if let gone = store.gone {
             if !gone.grantsReadable {
-                HStack(spacing: Space.md) {
-                    Image(systemName: "lock.shield").foregroundStyle(palette.warn.color)
-                    Text("Allow Full Disk Access to see the Privacy grants deleted apps left behind.")
-                        .font(.ui(.sm)).foregroundStyle(palette.ink2.color)
-                    Spacer()
-                    Button("Open Settings") { NSWorkspace.shared.open(Permission.fullDiskAccess.settingsURL) }
-                        .buttonStyle(.lowtide(.secondary, size: .small))
-                }
-                .card(padding: Space.md)
+                Button("Allow Full Disk Access") { NSWorkspace.shared.open(Permission.fullDiskAccess.settingsURL) }
+                    .buttonStyle(.secondary).help("To see permissions deleted apps still have")
             }
             if gone.loginItemsRead == nil {
-                HStack(spacing: Space.md) {
-                    Text("Open at Login items aren't checked yet: macOS asks before Lowtide can read them.")
-                        .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    Button("Check Them") { store.scanPermissions(loginItems: true) }.buttonStyle(.lowtide(.quiet, size: .small))
-                }
+                Button("Check login items too") { store.scanPermissions(loginItems: true) }.buttonStyle(.secondary).disabled(store.goneScanning)
             } else if gone.loginItemsRead == false {
-                Text("Open at Login items couldn't be read. Allow Lowtide to control System Events in Privacy & Security → Automation.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Button("Allow reading login items") { NSWorkspace.shared.open(Permission.automation.settingsURL) }.buttonStyle(.secondary)
             }
         }
     }
 
     private func row(_ app: GoneApp) -> some View {
         let revocable = app.grants.contains(where: \.revocable)
-        return HStack(alignment: .top, spacing: Space.md) {
-            Clean.Tile(glyph: "leftovers", size: 30)
-            VStack(alignment: .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(app.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    if let id = app.bundleID, id != app.name {
-                        Text(id).font(.mono(.xxs)).foregroundStyle(palette.ink3.color).textSelection(.enabled)
+        return HStack(alignment: .center, spacing: Space.md) {
+            Clean.Tile(glyph: "leftovers", size: 32)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(app.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1).help(app.bundleID ?? "")
+                FlowLayout(spacing: 4) {
+                    ForEach(app.startup) { item in
+                        Badge(item.kind == .openAtLogin ? "Opens at login" : item.kind == .daemon ? "Launch daemon" : "Launch agent", tone: .warn,
+                              symbol: item.needsAdmin ? "lock.fill" : nil)
+                            .help(Clean.hint("Runs \(Clean.tilde(item.executable ?? item.name)), which is gone"))
+                            .contextMenu { if let plist = item.plist { PathMenu(plist) } }
                     }
-                }
-                if !app.grants.isEmpty {
-                    FlowLayout(spacing: 4) {
-                        ForEach(app.grants) { grant in
-                            Badge(grant.target.map { "\(grant.label): \($0)" } ?? grant.label + (grant.limited ? " (limited)" : ""))
-                                .help(grant.revocable ? "Granted \(grant.modified.map { Clean.relative($0) } ?? "")" : "Held by a path: only System Settings removes it")
-                        }
-                    }
-                }
-                ForEach(app.startup) { item in
-                    HStack(spacing: 6) {
-                        Badge(item.kind == .openAtLogin ? "Opens at login" : item.kind == .daemon ? "Launch daemon" : "Launch agent", tone: .warn)
-                        Text("runs \(Clean.tilde(item.executable ?? item.name)), which is gone")
-                            .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
-                        if item.needsAdmin { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(palette.ink4.color).help("Needs your password") }
-                    }
-                    .contextMenu {
-                        if let plist = item.plist { PathMenu(plist) }
+                    ForEach(app.grants) { grant in
+                        Badge(grant.target.map { "\(grant.label): \($0)" } ?? grant.label + (grant.limited ? " (limited)" : ""))
+                            .help(grant.revocable ? grant.modified.map { "Granted \(LowtideFormat.ago($0))" } ?? "" : "Only System Settings can remove it")
                     }
                 }
             }
@@ -472,31 +312,27 @@ private struct LeftoverPermissionsView<Tabs: View>: View {
             HStack(spacing: 6) {
                 if !app.startup.isEmpty {
                     Button("Remove start-up items") {
-                        confirm = ConfirmRequest(
-                            title: "Remove \(app.name)'s start-up items?",
-                            message: "They stop and their files move to the Trash, so you can put them back."
-                                + (app.startup.contains(where: \.needsAdmin) ? " macOS asks for your password for the ones in /Library." : ""),
-                            confirm: "Move to Trash") { store.removeStartup(app.startup) }
+                        confirm = ConfirmRequest(title: "Remove \(app.name)’s start-up items?", message: "They stop and go to the Trash.",
+                                                 confirm: "Move to Trash") { store.removeStartup(app.startup) }
                     }
                     .buttonStyle(.lowtide(.secondary, size: .small))
                 }
                 if revocable {
-                    Button("Reset grants") {
-                        confirm = ConfirmRequest(
-                            title: "Reset \(app.name)'s permissions?",
-                            message: "Its \(LowtideFormat.count(app.grants.filter(\.revocable).count, "grant")) leave Privacy & Security, as if you'd clicked − in System Settings.",
-                            confirm: "Reset") { store.revoke(app) }
+                    Button("Reset") {
+                        confirm = ConfirmRequest(title: "Reset \(app.name)’s permissions?",
+                                                 message: "\(LowtideFormat.count(app.grants.filter(\.revocable).count, "permission")) removed from Privacy & Security.",
+                                                 confirm: "Reset") { store.revoke(app) }
                     }
                     .buttonStyle(.lowtide(.secondary, size: .small))
                 } else if !app.grants.isEmpty {
-                    Button("Open Privacy & Security") {
-                        NSWorkspace.shared.open(LeftoverPermissions.settingsURL(service: app.grants.first?.service))
-                    }
-                    .buttonStyle(.lowtide(.quiet, size: .small))
+                    Button("Open Settings") { NSWorkspace.shared.open(LeftoverPermissions.settingsURL(service: app.grants.first?.service)) }
+                        .buttonStyle(.lowtide(.quiet, size: .small))
                 }
             }
+            .fixedSize()
         }
         .padding(.horizontal, Space.lg).padding(.vertical, Space.md)
+        .contentShape(.rect)
         .contextMenu {
             if let id = app.bundleID { Button("Copy Bundle ID") { Files.copy(id) } }
             Button("Open Privacy & Security") { NSWorkspace.shared.open(LeftoverPermissions.settingsURL(service: app.grants.first?.service)) }

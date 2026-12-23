@@ -7,6 +7,16 @@ public struct DuplicateFile: Sendable, Identifiable, Hashable {
     public let path: String
     public let name: String
     public let modified: Date?
+    /// Where its content sits on the disk. A copy made in Finder shares it
+    /// with the original until one of them changes, and takes no space.
+    public var place: String?
+
+    public init(path: String, name: String, modified: Date?, place: String? = nil) {
+        self.path = path
+        self.name = name
+        self.modified = modified
+        self.place = place
+    }
 }
 
 /// Files with byte-for-byte the same content.
@@ -16,7 +26,23 @@ public struct DuplicateGroup: Sendable, Identifiable, Hashable {
     public let bytes: Int64
     public var files: [DuplicateFile]
     /// The space the extra copies take.
-    public var wasted: Int64 { bytes * Int64(max(files.count - 1, 0)) }
+    public var wasted: Int64 { bytes * Int64(max(Self.places(files) - 1, 0)) }
+
+    public init(id: String, bytes: Int64, files: [DuplicateFile]) {
+        self.id = id
+        self.bytes = bytes
+        self.files = files
+    }
+
+    /// What removing `paths` gives back.
+    public func freed(_ paths: Set<String>) -> Int64 {
+        bytes * Int64(Self.places(files) - Self.places(files.filter { !paths.contains($0.path) }))
+    }
+
+    /// Times the content is stored; a copy nobody can place counts as one.
+    private static func places(_ files: [DuplicateFile]) -> Int {
+        Set(files.map { $0.place ?? $0.path }).count
+    }
 }
 
 public enum DuplicateProgress: Sendable, Equatable {
@@ -143,6 +169,20 @@ public enum DuplicateFinder {
         return hasher.finalize()
     }
 
+    /// Where a file's first and last bytes are on the disk; the same for
+    /// files that share their content. `nil` where the disk won't say.
+    static func place(_ path: String, bytes: Int64) -> String? {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        func offset(_ at: Int64) -> Int64? {
+            var map = log2phys(l2p_flags: 0, l2p_contigbytes: 1, l2p_devoffset: at)
+            return fcntl(fd, F_LOG2PHYS_EXT, &map) == 0 && map.l2p_devoffset > 0 ? map.l2p_devoffset : nil
+        }
+        guard let first = offset(0), let last = offset(max(bytes - 1, 0)) else { return nil }
+        return "\(first):\(last)"
+    }
+
     /// Hashes `files` in parallel and groups them by digest; groups of one go.
     static func group(_ files: [Found], limit: Int?, stop: @escaping @Sendable () -> Bool) -> [[Found]] {
         let digests = CleanupLock([SHA256.Digest?](repeating: nil, count: files.count))
@@ -178,7 +218,7 @@ public enum DuplicateFinder {
                 for same in small ? [heads] : group(heads, limit: nil, stop: stop) where !stop() {
                     count += 1
                     onGroup(DuplicateGroup(id: "\(bytes)-\(count)", bytes: bytes,
-                                           files: same.map { DuplicateFile(path: $0.path, name: CleanupFS.name($0.path), modified: $0.modified) }))
+                                           files: same.map { DuplicateFile(path: $0.path, name: CleanupFS.name($0.path), modified: $0.modified, place: place($0.path, bytes: bytes)) }))
                 }
             }
             done += bytes * Int64(files.count)
@@ -202,11 +242,14 @@ public enum DuplicateFinder {
         let roots = normalize(roots)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
-                Thread.detachNewThread {
+                let thread = Thread {
                     let count = find(roots, minBytes: minBytes, home: home, stop: { stopped.value },
                                      progress: progress, onGroup: onGroup)
                     continuation.resume(returning: count)
                 }
+                // Reading gigabytes must not slow down what the person is doing.
+                thread.qualityOfService = .utility
+                thread.start()
             }
         } onCancel: {
             stopped.value = true

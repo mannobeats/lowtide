@@ -12,30 +12,26 @@ struct DecoysView: View {
             VStack(alignment: .leading, spacing: Space.xl) {
                 if let status = model.decoys {
                     if status.planted == 0 {
-                        VStack(spacing: Space.md) {
-                            HeroArt("protection", size: 72)
-                            Text("Catch credential stealers").font(.ui(.base, .semibold)).foregroundStyle(palette.ink.color)
-                            Text("Fake credential files in the hidden places credential stealers search: an AWS key backup, an old SSH key, a .env backup and more. Nothing honest reads them, so the moment something does, you get an alert. Your own files are never touched.")
-                                .font(.ui(.sm)).foregroundStyle(palette.ink3.color).multilineTextAlignment(.center)
-                                .frame(maxWidth: 460)
+                        EmptyState("Catch credential stealers", art: "protection",
+                                   message: "Fake keys where stealers look. Nothing honest reads them, so a read is an alarm.") {
                             Button("Plant Decoys") { Task { await model.plantDecoys() } }
-                                .buttonStyle(.primary).disabled(model.decoyBusy).padding(.top, Space.xs)
+                                .buttonStyle(.primary).disabled(model.decoyBusy)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 360)
+                        .frame(minHeight: 400)
                     } else {
-                        Pane("Decoys", subtitle: "Checked every 3 seconds") {
+                        ReadStrip(decoys: status.decoys)
+                        Pane("Decoys", subtitle: "\(status.planted) planted") {
                             RowStack(items: status.decoys) { DecoyRow(decoy: $0) }
                         }
-                        QuietNote("A read is noticed through the file's access time, which can't say who read it. Your own cat or grep, Time Machine and other backup apps trip a decoy too.", small: true)
                     }
                     if !status.errors.isEmpty {
                         VStack(alignment: .leading, spacing: Space.xs) {
-                            ForEach(status.errors, id: \.self) { Text($0) }
+                            ForEach(status.errors, id: \.self) { Text($0.masked) }
                         }
                         .font(.ui(.xs)).foregroundStyle(palette.warn.color)
                     }
                 } else {
-                    ScanningState(title: "Reading decoys…").frame(minHeight: 300)
+                    SkeletonRows().card()
                 }
             }
             .padding(.horizontal, Space.page + 4)
@@ -45,12 +41,53 @@ struct DecoysView: View {
             .frame(maxWidth: .infinity)
         }
         .overlay(alignment: .top) { Hairline() }
-        .task {
-            while !Task.isCancelled {
-                await model.reloadDecoys()
-                try? await Task.sleep(for: Decoys.pollInterval)
+        .task { await LivePoll.run(every: Decoys.pollInterval) { await model.reloadDecoys() } }
+    }
+}
+
+/// A month of every decoy on one line each: quiet, or a mark where
+/// something read it.
+private struct ReadStrip: View {
+    @Environment(\.palette) private var palette
+    let decoys: [Decoys.View]
+    static let days = 30.0
+
+    var body: some View {
+        let now = Date.now
+        VStack(spacing: 0) {
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(decoys.enumerated()), id: \.element.id) { index, decoy in
+                        let y = (CGFloat(index) + 0.5) * geo.size.height / CGFloat(max(decoys.count, 1))
+                        let from = decoy.armedAt.map { x(Clock.date($0), now, geo.size.width) } ?? geo.size.width
+                        Capsule().fill(palette.fill.color).frame(width: geo.size.width, height: 3).offset(y: y - 1.5)
+                        if decoy.state.planted {
+                            Capsule().fill(palette.place(290).opacity(0.7).color)
+                                .frame(width: max(geo.size.width - from, 3), height: 3).offset(x: from, y: y - 1.5)
+                        }
+                        ForEach(decoy.trips, id: \.self) { trip in
+                            let at = x(Clock.date(trip.t), now, geo.size.width)
+                            Circle().fill(palette.bad.color).frame(width: 9, height: 9)
+                                .offset(x: min(max(at - 4.5, 0), geo.size.width - 9), y: y - 4.5)
+                                .help("\(decoy.imitates), read \(Clock.date(trip.t).formatted(date: .abbreviated, time: .shortened))")
+                        }
+                    }
+                }
             }
+            .frame(height: CGFloat(decoys.count) * 13)
+            HStack {
+                Text("30 days ago")
+                Spacer()
+                Text("Now")
+            }
+            .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).padding(.top, Space.sm)
         }
+        .accessibilityElement()
+        .accessibilityLabel("Reads in the last 30 days: \(decoys.reduce(0) { $0 + $1.trips.count })")
+    }
+
+    private func x(_ date: Date, _ now: Date, _ width: CGFloat) -> CGFloat {
+        width * CGFloat(min(max(1 - now.timeIntervalSince(date) / (Self.days * 86_400), 0), 1))
     }
 }
 
@@ -68,7 +105,7 @@ private struct DecoyRow: View {
                 GlyphTile(glyph: "decoys", quiet: !decoy.state.planted, tone: tripped ? .bad : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(decoy.imitates).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                    Text(decoy.path).font(.mono(.xxs)).foregroundStyle((tripped ? palette.bad : palette.ink4).color)
+                    Text(decoy.path.masked).font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
                         .lineLimit(1).textSelection(.enabled)
                 }
                 Spacer(minLength: Space.md)
@@ -100,7 +137,7 @@ private struct DecoyRow: View {
             Text("Read \(Self.when(last.t))" + (decoy.trips.count > 1 ? ", \(decoy.trips.count) times" : ""))
                 .foregroundStyle(palette.bad.color)
         } else if decoy.state == .armed, let armed = decoy.armedAt {
-            Text("Armed since \(Self.when(armed))").foregroundStyle(palette.ink3.color)
+            Text("Armed \(LowtideFormat.ago(Clock.date(armed)))").foregroundStyle(palette.ink3.color)
         } else {
             Text(label).foregroundStyle((decoy.state == .missing ? palette.warn : palette.ink4).color)
         }
@@ -110,9 +147,9 @@ private struct DecoyRow: View {
         switch decoy.state {
         case .absent: "Not planted"
         case .armed: "Armed"
-        case .arming: "Arming in 30 seconds"
+        case .arming: "Arming…"
         case .missing: "Deleted since planting"
-        case .taken: "Skipped, a file of yours is here"
+        case .taken: "Your own file is here"
         }
     }
 }
@@ -120,26 +157,25 @@ private struct DecoyRow: View {
 /// Processes that started around a read: leads, not proof.
 private struct Suspects: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let trip: Decoys.Trip
 
     var body: some View {
         if trip.suspects.isEmpty {
-            Text("No process started within a minute of the read, so whatever read it was already running.")
+            Text("Nothing had just started: the reader was already running.")
                 .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
         } else {
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Started around the same time").font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color)
-                Text("A read can't say who did it, so these are leads, not proof.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("Started around then").font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color)
+                    .help("Leads, not proof: a file's access time can't say who read it. Your own cat or a backup trips a decoy too.")
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(trip.suspects, id: \.self) { s in
                         HStack(alignment: .firstTextBaseline, spacing: Space.md) {
                             Text(Clock.date(s.started).timeOfDay).monospacedDigit().foregroundStyle(palette.ink4.color)
                                 .frame(width: 56, alignment: .leading)
                             Text(s.comm).font(.mono(.xs)).foregroundStyle((s.system ? palette.ink3 : palette.ink).color).fixedSize()
-                            Text(s.path.map { privacy ? "•••" : Paths.tilde($0) } ?? "pid \(s.pid)").font(.mono(.xxs))
+                            Text(s.path.map(Paths.tilde) ?? "pid \(s.pid)").font(.mono(.xxs)).privacyBlur()
                                 .foregroundStyle(palette.ink4.color).lineLimit(1).truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading).help(s.path ?? "")
+                                .frame(maxWidth: .infinity, alignment: .leading).help(s.path?.masked ?? "")
                             if let parent = s.parent { Text("from \(parent)").foregroundStyle(palette.ink3.color).fixedSize() }
                         }
                         .font(.ui(.xs))

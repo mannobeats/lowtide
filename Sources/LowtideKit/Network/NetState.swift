@@ -129,6 +129,21 @@ struct OpenKey: Hashable {
     var remote: String
 }
 
+/// When one process opened its last connections to one server.
+struct Opens {
+    var times: [Millis] = []
+    /// How far off those times can be: the snapshots' spacing when the
+    /// source doesn't say when a connection opened.
+    var slack: Millis = 0
+
+    mutating func add(_ t: Millis, slack: Millis) {
+        // A snapshot lists its new connections in any order.
+        times.insert(t, at: times.lastIndex { $0 <= t }.map { $0 + 1 } ?? 0)
+        if times.count > 12 { times.removeFirst() }
+        self.slack = max(self.slack, slack)
+    }
+}
+
 struct PortKey: Hashable {
     var proto: String
     var port: UInt16
@@ -141,7 +156,7 @@ struct NetState {
     var series = Ring<NetSample>(capacity: 300)
     var nextID = 0
     /// When each (pid, remote) pair opened its last connections: beacons.
-    var opens: [OpenKey: [Millis]] = [:]
+    var opens: [OpenKey: Opens] = [:]
     /// Names learned from DNS answers and TLS server names, by IP.
     var hosts: [String: String] = [:]
     var dns = Ring<DNSRecord>(capacity: 5_000)
