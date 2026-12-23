@@ -64,7 +64,7 @@ enum CommandBarLifecycle {
                 return model.list.rows.first.map { $0.answer && $0.title == "8" } ?? false
             },
             SelfTest.Step("typing in the command bar fits in a frame") {
-                await BarSpeed.typing() < 8
+                await BarSpeed.typing() < BarSpeed.limit
             },
             SelfTest.Step("every command bar symbol exists") {
                 let model = CommandBarModel(host: .window)
@@ -89,6 +89,13 @@ enum CommandBarLifecycle {
 /// How long the bar takes to answer one key, on this Mac's own apps and the
 /// whole emoji catalog.
 enum BarSpeed {
+    /// One frame at 120 Hz; code built without optimization gets one at 60.
+    #if DEBUG
+    static let limit = 16.0
+    #else
+    static let limit = 8.0
+    #endif
+
     /// The slowest median, in milliseconds of this thread's own time: a busy
     /// Mac doesn't make the bar look slow.
     static func typing() async -> Double {

@@ -8,7 +8,8 @@ struct CommandBarPage: View {
     private var settings = BarSettings.shared
 
     var body: some View {
-        ExtensionHeader(.commandbar, title: settings.prefs.hotkeyEnabled ? "\(settings.prefs.hotkey.label) opens it anywhere" : nil) {
+        ExtensionHeader(.commandbar, title: settings.prefs.hotkeyEnabled ? "\(settings.prefs.hotkey.label) opens it anywhere" : nil,
+                        action: ("Open the Bar", { CommandBarPanel.shared.show() })) {
             CommandBarSettings()
         }
     }

@@ -63,7 +63,6 @@ struct AskThreadView: View {
         let wired = Set(AskTools.wired.map(\.name))
         return VStack(alignment: .leading, spacing: Space.sm) {
             Text("Ask about this Mac").font(.title(.lg)).foregroundStyle(palette.ink.color)
-                .padding(.horizontal, Space.sm)
                 .padding(.bottom, Space.xs)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.sm), GridItem(.flexible(), spacing: Space.sm)], spacing: Space.sm) {
                 ForEach(Self.suggestions.filter { wired.contains($0.tool) }) { suggestion in
@@ -95,6 +94,7 @@ private struct SuggestionCard: View {
     @Environment(\.spaceHue) private var hue
     let suggestion: AskThreadView.Suggestion
     let ask: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: ask) {
@@ -105,8 +105,13 @@ private struct SuggestionCard: View {
             }
             .padding(.horizontal, Space.md)
             .frame(height: 44)
+            .background((hovering ? palette.selected : palette.fill).color, in: .rect(cornerRadius: Radius.md, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: Radius.md, style: .continuous).strokeBorder(palette.line.color) }
+            .contentShape(.rect)
         }
-        .buttonStyle(CardButtonStyle(radius: Radius.md))
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.fast, value: hovering)
     }
 }
 

@@ -108,7 +108,8 @@ struct CommandBarContent: View {
                 .background(palette.selected.color, in: .rect(cornerRadius: Radius.sm))
                 .fixedSize()
             }
-            TextField(model.placeholder, text: Binding(get: { model.query }, set: { model.typed($0) }))
+            TextField(text: Binding(get: { model.query }, set: { model.typed($0) }),
+                      prompt: Text(model.placeholder).foregroundStyle(palette.ink3.color)) { Text("Search") }
                 .textFieldStyle(.plain)
                 .font(.ui(.lg))
                 .foregroundStyle(palette.ink.color)
@@ -311,10 +312,16 @@ private struct BarResultList: View {
 
     private var emptyState: some View {
         VStack(spacing: Space.lg) {
-            Text(model.query.isEmpty ? "Nothing here right now." : "Nothing here by that name.")
-                .font(.ui(.base)).foregroundStyle(palette.ink3.color)
+            Text(model.query.isEmpty ? "Nothing here right now" : "No match for “\(model.query)”")
+                .font(.ui(.base)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, Space.xl)
+            if !model.query.isEmpty {
+                Button { model.enterAsk(model.query) } label: {
+                    HStack(spacing: 6) { Text("Ask Instead"); Text("⇥").opacity(0.7) }
+                }
+                .buttonStyle(.lowtide(.primary, size: .small))
+            }
             HStack(spacing: 6) {
-                Text("Try").font(.ui(.xs)).foregroundStyle(palette.ink4.color)
                 ForEach(Self.tries, id: \.self) { example in
                     Button { model.setQuery(example) } label: {
                         Text(example).font(.ui(.xs)).foregroundStyle(palette.ink2.color)
@@ -324,8 +331,6 @@ private struct BarResultList: View {
                     .buttonStyle(.plain)
                 }
             }
-            Button("See suggestions") { model.setCategory(nil) }
-                .buttonStyle(.lowtide(.secondary, size: .small))
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Space.xxl + Space.sm)

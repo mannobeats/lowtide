@@ -75,7 +75,7 @@ public struct BarSearch {
     static let titleTier = 3
 
     func visible(_ row: BarRow) -> Bool {
-        !prefs.hidden.contains(row.stableKey) && !prefs.disabled.contains(row.source)
+        (prefs.hidden.isEmpty || !prefs.hidden.contains(row.stableKey)) && !prefs.disabled.contains(row.source)
     }
 
     struct Ranked {
@@ -92,11 +92,12 @@ public struct BarSearch {
 
     func rank(_ rows: [BarRow], _ query: String) -> [BarRow] {
         var ranked: [Ranked] = []
+        let typed = Ranking.Query(query)
         for (index, row) in rows.enumerated() {
-            let alias = prefs.aliases[row.stableKey]
+            let alias = prefs.aliases.isEmpty ? nil : prefs.aliases[row.stableKey]
             let candidate = alias.map { Ranking.Candidate(title: row.title, keywords: row.keywords + [$0]) }
                 ?? row.candidate ?? Ranking.Candidate(title: row.title, keywords: row.keywords)
-            guard let match = Ranking.textMatch(query, candidate) else { continue }
+            guard let match = Ranking.textMatch(typed, candidate) else { continue }
             let habit = habits.boost(query, id: row.id, now: now)
             let hit = Ranking.aliasHit(query, alias)
             var boost = (row.active ? 20 : 0) + (Self.bias[row.source] ?? 0)
@@ -246,7 +247,8 @@ public struct BarSearch {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard let match = trimmed.firstMatch(of: /^(.*\S)\s+(\d{1,4})%?$/) else { return (query, nil) }
         let text = Ranking.fold(String(match.1))
-        let numeric = rows.contains { $0.number != nil && Ranking.textMatch(text, $0.candidate ?? Ranking.Candidate(title: $0.title, keywords: $0.keywords)) != nil }
+        let typed = Ranking.Query(text)
+        let numeric = rows.contains { $0.number != nil && Ranking.textMatch(typed, $0.candidate ?? Ranking.Candidate(title: $0.title, keywords: $0.keywords)) != nil }
         return numeric ? (String(match.1), Int(match.2)) : (query, nil)
     }
 }

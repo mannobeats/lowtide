@@ -200,6 +200,26 @@ import Testing
         #expect(BarSearch.splitNumber("40", rows: rows) == ("40", nil))
     }
 
+    @Test func theLetterCheckNeverDropsAMatch() {
+        let terminal = Ranking.Candidate(title: "Terminal", keywords: ["shell café"])
+        for typed in ["terminal", "term", "trmnl", "temrinal", "terminql", "terminaal", "termnal", "xerminal", "cafe", "shell term"] {
+            #expect(Ranking.textMatch(typed, terminal) != nil, "\(typed)")
+        }
+        #expect(Ranking.textMatch("zzrminal", terminal) == nil)
+        #expect(Ranking.textMatch("trx", terminal) == nil)
+    }
+
+    @Test func aNumberRowSaysWhatReturnWillDo() {
+        var volume = row("action.volume", "Volume", source: .system, number: 0...100)
+        #expect(volume.set(to: 40).value == "40%")
+        volume.value = "59%"
+        #expect(volume.set(to: 40).value == "59% → 40%")
+        #expect(volume.set(to: 400).value == "59% → 100%")
+        #expect(volume.set(to: 59).value == "59%")
+        #expect(row("awake", "Keep awake for…", number: 1...1440).set(to: 90).value == "90 min")
+        #expect(row("x", "Volumes").set(to: 40).value == nil)
+    }
+
     @Test func prefsRecordPinNameHideAndForget() {
         var prefs = BarPrefs()
         prefs.pins = []

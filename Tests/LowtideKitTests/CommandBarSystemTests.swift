@@ -290,6 +290,12 @@ import Testing
         #expect(!AppIndex.launchable("/Applications/Slack.app/Contents/Frameworks/Slack Helper.app"))
         #expect(!AppIndex.launchable("/Users/me/code/x/target/release/bundle/macos/X.app"))
         #expect(!AppIndex.launchable("/Users/me/.Trash/Old.app"))
+        // macOS's own agents aren't apps; Safari and Finder are.
+        #expect(!AppIndex.launchable("/System/Library/CoreServices/KeyboardAccessAgent.app"))
+        #expect(!AppIndex.launchable("/System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/Helpers/AOSAlertManager.app"))
+        #expect(AppIndex.launchable("/System/Library/CoreServices/Finder.app"))
+        #expect(AppIndex.launchable("/System/Library/CoreServices/Applications/Archive Utility.app"))
+        #expect(AppIndex.launchable("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"))
         let app = { (path: String) in LaunchableApp(name: "X", path: path, bundleID: "x", fileName: "X") }
         #expect(AppIndex.better(app("/Applications/X.app"), than: app("/Volumes/Backup/X.app")))
         #expect(!AppIndex.better(app("/Users/me/Downloads/old/X.app"), than: app("/Applications/Tools/X.app")))

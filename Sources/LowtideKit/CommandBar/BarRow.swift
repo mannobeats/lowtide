@@ -97,6 +97,20 @@ public struct BarRow: Identifiable {
     /// ranking doesn't fold a thousand emoji names on every keystroke.
     public private(set) var candidate: Ranking.Candidate?
 
+    /// "volume 40" says what Return will do: "59% → 40%", or "90 min".
+    public func set(to argument: Int) -> BarRow {
+        guard let number else { return self }
+        var row = self
+        let level = min(max(argument, number.lowerBound), number.upperBound)
+        row.subtitle = nil
+        if number == 0...100 {
+            row.value = value.map { $0 == "\(level)%" ? $0 : "\($0) → \(level)%" } ?? "\(level)%"
+        } else {
+            row.value = "\(level) min"
+        }
+        return row
+    }
+
     /// The row with its search text folded in advance.
     public func indexed() -> BarRow {
         var row = self

@@ -290,11 +290,11 @@ struct ExtensionEntry: Identifiable {
     static let catalog: [ExtensionEntry] = [
         ExtensionEntry(id: .dictation, page: .dictation, art: "dictation", tagline: "Speak, and it’s typed",
                        needs: "Needs the microphone and Accessibility, and a model to download"),
-        ExtensionEntry(id: .commandbar, page: .commandBar, art: "command-bar", tagline: "Everything, one shortcut away",
+        ExtensionEntry(id: .commandbar, page: .commandBar, art: "command-bar", tagline: "Find anything, fast",
                        needs: "Asks to control System Events and Finder for a few actions"),
         ExtensionEntry(id: .menubar, page: .menuBarManager, art: "menubar", tagline: "Only the icons you want",
                        needs: "Needs Accessibility to move icons"),
-        ExtensionEntry(id: .widgets, page: .widgets, art: "widgets", tagline: "Your Mac’s pulse, by the clock",
+        ExtensionEntry(id: .widgets, page: .widgets, art: "widgets", tagline: "Your Mac at a glance",
                        needs: "Needs nothing"),
     ]
 
@@ -329,13 +329,17 @@ struct ExtensionHeader<Content: View>: View {
     let entry: ExtensionEntry
     /// The hero's sentence once it's on, when it can say more than the tagline.
     let title: String?
+    /// The one thing to do from its page once it's on.
+    let action: (label: String, run: () -> Void)?
     @ViewBuilder var content: Content
     @State private var enabler = ExtensionEnabler()
     private var states = ExtensionStates.shared
 
-    init(_ id: ExtensionState.ID, title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ id: ExtensionState.ID, title: String? = nil, action: (label: String, run: () -> Void)? = nil,
+         @ViewBuilder content: () -> Content) {
         entry = ExtensionEntry.of(id)
         self.title = title
+        self.action = action
         self.content = content()
     }
 
@@ -344,6 +348,7 @@ struct ExtensionHeader<Content: View>: View {
         PageScaffold(maxWidth: 820) {
             PageHero(on ? title ?? entry.tagline : entry.tagline, detail: on ? nil : entry.needs, art: entry.art) {
                 if on {
+                    if let action { Button(action.label, action: action.run).buttonStyle(.primary) }
                     IconMenu("ellipsis", help: "More") {
                         // Its settings are kept for next time.
                         Button("Turn Off \(entry.feature.label)") { entry.feature.set(false) }

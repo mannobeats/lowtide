@@ -339,8 +339,8 @@ final class CommandBarModel {
         let active = category.map { (label: $0.label, rows: rows(in: $0, links: links, files: found)) }
         var results = BarSearch(prefs: p, habits: settings.habits).results(split.text, category: active, pools: pools)
         // "awake 90": the row that takes the number goes first.
-        if split.argument != nil {
-            results.rows = results.rows.filter { $0.number != nil } + results.rows.filter { $0.number == nil }
+        if let argument = split.argument {
+            results.rows = results.rows.filter { $0.number != nil }.map { $0.set(to: argument) } + results.rows.filter { $0.number == nil }
         }
         list = results
         let shown = BarCategory.chips.filter { chip in
@@ -356,7 +356,7 @@ final class CommandBarModel {
     }
 
     /// A row that just left the list (hidden, quit) hands the selection to
-    /// its neighbour instead of sending it back to the top.
+    /// its neighbor instead of sending it back to the top.
     private func resolveSelection() {
         if let id = selectedID, let at = list.rows.firstIndex(where: { $0.id == id }) {
             selectedIndex = at
