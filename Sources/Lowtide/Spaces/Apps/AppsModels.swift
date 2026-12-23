@@ -25,7 +25,7 @@ final class InstalledAppsModel {
 
     init() {
         if let cached = JSONStore.load([InstalledApp].self, from: Self.cacheName) { apps = cached }
-        publishTotal()
+        summarize()
     }
 
     var brewBusy: Bool { !brewPending.isEmpty }
@@ -34,76 +34,79 @@ final class InstalledAppsModel {
     /// developer make that developer's folders shared.
     var prefixes: [String] { apps.compactMap { $0.bundleID.flatMap(AppBundles.vendorPrefix) } }
 
+    /// What they take together, and the part nobody opened in months.
+    /// Kept here: the pages read them on every redraw.
+    private(set) var totalBytes: Int64 = 0
+    private(set) var unused: [InstalledApp] = []
+    private(set) var unusedBytes: Int64 = 0
+
+    private func summarize() {
+        totalBytes = apps.compactMap(\.bytes).reduce(0, +)
+        unused = apps.filter { !$0.protected && $0.unused() }
+        unusedBytes = unused.compactMap(\.bytes).reduce(0, +)
+        SidebarBadges.shared.totals[.appsInstalled] = apps.isEmpty ? nil : apps.count
+    }
+
     func app(_ id: String?) -> InstalledApp? { id.flatMap { id in apps.first { $0.id == id } } }
 
     func scanIfNeeded() {
         if !scannedThisSession { scan() }
     }
 
-    func scan() {
+    /// Lists every app again; sizes come from the last measure while the
+    /// app's version is the same. `fresh` measures them all.
+    func scan(fresh: Bool = false) {
         guard !scanning else { return }
         scanning = true
         scannedThisSession = true
         Task {
-            let brew = await InstalledApps.brewApps()
-            let listed = await Self.offMain { InstalledApps.list(brew: brew) }
-            // Keep sizes already known while the new ones come in.
             let known = Dictionary(apps.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            apps = listed.map { app in
-                var app = app
-                app.bytes = known[app.id]?.bytes
-                app.lastUsed = known[app.id]?.lastUsed
-                return app
+            // Homebrew answers in seconds, the disk at once.
+            let tokens = Dictionary(apps.compactMap { app in app.brewToken.map { ((app.path as NSString).lastPathComponent, $0) } },
+                                    uniquingKeysWith: { a, _ in a })
+            async let brew = InstalledApps.brewApps()
+            apps = await Self.list(brew: tokens, known: known)
+            summarize()
+            let found = await brew
+            if found != tokens {
+                let bytes = Dictionary(apps.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                apps = await Self.list(brew: found, known: bytes)
             }
-            publishTotal()
+            summarize()
             Task { await loadRecords() }
-            await measure(listed.map(\.path))
+            await measure(fresh: fresh)
             scanning = false
             JSONStore.save(apps, to: Self.cacheName)
         }
     }
 
-    /// Size and last use, eight apps at a time, applied a few times a second
-    /// rather than once per app.
-    private func measure(_ paths: [String]) async {
-        measuring = paths.count
-        var pending: [String: (Int64?, Date?)] = [:]
-        var flushed = ContinuousClock.now
-        await withTaskGroup(of: (String, Int64?, Date?).self) { group in
-            var next = 0
-            func add() {
-                guard next < paths.count else { return }
-                let path = paths[next]
-                next += 1
-                group.addTask {
-                    let bytes = await DiskSize.measure(path)
-                    return (path, bytes, InstalledApps.lastUsed(path))
-                }
-            }
-            for _ in 0..<8 { add() }
-            for await (path, bytes, used) in group {
-                pending[path] = (bytes, used)
-                add()
-                if ContinuousClock.now - flushed > .milliseconds(250) {
-                    apply(pending)
-                    pending = [:]
-                    flushed = .now
-                }
+    private static func list(brew: [String: String], known: [String: InstalledApp]) async -> [InstalledApp] {
+        await offMain {
+            InstalledApps.list(brew: brew).map { app in
+                var app = app
+                app.bytes = known[app.id]?.bytes
+                app.lastUsed = InstalledApps.lastUsed(app.path, bundleID: app.bundleID)
+                return app
             }
         }
-        apply(pending)
-        measuring = 0
     }
 
-    private func apply(_ results: [String: (Int64?, Date?)]) {
-        guard !results.isEmpty else { return }
-        for index in apps.indices {
-            if let (bytes, used) = results[apps[index].id] {
-                apps[index].bytes = bytes
-                apps[index].lastUsed = used
+    /// Sizes as they land, a few times a second.
+    private func measure(fresh: Bool) async {
+        let listed = apps
+        var left = Set(listed.indices)
+        measuring = left.count
+        for await batch in Sizes.stream(listed.map { Sizes.Wanted($0.path, mark: $0.sizeMark) }, fresh: fresh ? 0 : 14 * 86_400) {
+            var sizes: [String: Int64?] = [:]
+            for report in batch {
+                sizes[listed[report.index].id] = report.bytes
+                if report.finished { left.remove(report.index) }
             }
+            for index in apps.indices { if let bytes = sizes[apps[index].id] { apps[index].bytes = bytes } }
+            measuring = left.count
+            summarize()
         }
-        measuring = max(0, measuring - results.count)
+        measuring = 0
     }
 
     func loadRecords() async {
@@ -113,14 +116,11 @@ final class InstalledAppsModel {
     /// Drops removed apps without a rescan.
     func forget(_ ids: Set<String>) {
         apps.removeAll { ids.contains($0.id) }
-        publishTotal()
+        summarize()
+        Sizes.forget(Array(ids))
         JSONStore.save(apps, to: Self.cacheName)
         for id in ids { AppUpdates.forget(id) }
         AppUpdatesModel.shared.forget(ids)
-    }
-
-    private func publishTotal() {
-        SidebarBadges.shared.totals[.appsInstalled] = apps.isEmpty ? nil : apps.count
     }
 
     static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
@@ -131,40 +131,38 @@ final class InstalledAppsModel {
 
     // MARK: - Uninstalling
 
-    /// Uninstalls several apps: maps each (one at a time, so the disk isn't
-    /// hammered), then moves them all in one batch, so files owned by the
-    /// system ask for the password once, or not at all with the helper.
-    func uninstall(_ targets: [InstalledApp]) {
-        let targets = targets.filter { !$0.protected && removing[$0.id] == nil }
-        guard !targets.isEmpty else { return }
+    /// One app and what goes with it.
+    struct Removal {
+        let app: InstalledApp
+        let items: [Footprint.Item]
+        let paths: [String]
+    }
+
+    /// Uninstalls apps whose files were found and confirmed (`UninstallSheet`),
+    /// in one batch, so files owned by the system ask for the password once,
+    /// or not at all with the helper.
+    func uninstall(_ removals: [Removal]) {
+        let removals = removals.filter { !$0.app.protected && removing[$0.app.id] == nil && !$0.paths.isEmpty }
+        guard !removals.isEmpty else { return }
+        let targets = removals.map(\.app), maps = removals.map(\.items)
         for app in targets { removing[app.id] = "Waiting" }
         let title = targets.count == 1 ? "Uninstalling \(targets[0].name)" : "Uninstalling \(targets.count) apps"
-        let prefixes = prefixes
         Jobs.shared.start(title, page: .appsInstalled) { job in
             defer {
                 for app in targets { self.removing[app.id] = nil }
                 self.bulk = nil
             }
-            var requests: [AppRemover.Request] = []
-            var maps: [[Footprint.Item]] = []
-            for (index, app) in targets.enumerated() {
-                try Task.checkCancellation()
-                self.removing[app.id] = "Mapping"
-                // Mapping is most of the wait; moving is the last stretch.
-                self.report(job, "Mapping \(index + 1) of \(targets.count): \(app.name)", Double(index) / Double(targets.count) * 0.6)
-                let items = (try? await Footprint.scan(Footprint.subject(app: app.path, prefixes: prefixes))) ?? []
-                var paths = items.filter(\.preselected).map(\.path)
-                if !paths.contains(app.path) { paths.insert(app.path, at: 0) }
-                requests.append(AppRemover.Request(name: app.name, paths: paths, quitBundleID: app.bundleID, brewToken: app.brewToken))
-                maps.append(items)
-                self.removing[app.id] = "Waiting"
+            self.report(job, "Starting", 0)
+            let requests = removals.map {
+                AppRemover.Request(name: $0.app.name, paths: $0.paths, quitBundleID: $0.app.bundleID,
+                                   brewToken: $0.paths.contains($0.app.path) ? $0.app.brewToken : nil)
             }
             let report = await AppRemover.remove(requests) { step in
                 Task { @MainActor in
                     if let index = step.request {
                         for (i, app) in targets.enumerated() where i <= index { self.removing[app.id] = i == index ? "Removing" : "Done" }
                     }
-                    self.report(job, step.text, 0.6 + step.fraction * 0.4)
+                    self.report(job, step.text, step.fraction)
                 }
             }
             var done: [InstalledApp] = []
@@ -178,7 +176,7 @@ final class InstalledAppsModel {
                 if !FileManager.default.fileExists(atPath: app.path) {
                     done.append(app)
                 } else {
-                    failed.append((app.name, outcome.failed.first?.reason ?? "Some files stayed; open it to see which"))
+                    failed.append((app.name, outcome.failed.first?.reason ?? "Some files stayed"))
                 }
             }
             self.forget(Set(done.map(\.id)))
@@ -278,12 +276,25 @@ final class AppUpdatesModel {
 
     private var tail: Task<Void, Never>?
 
-    init() { publish() }
+    init() {
+        publish()
+        // The saved results are hours old: drop what was updated since.
+        guard let saved = scan else { return }
+        Task {
+            let now = await Task.detached(priority: .utility) { AppUpdates.reconcile(saved) }.value
+            guard scan?.checkedAt == saved.checkedAt else { return }
+            scan = now
+            publish()
+        }
+    }
 
     var all: [AppUpdate] { scan?.updates ?? [] }
     var pending: [AppUpdate] { all.filter { skipped[$0.id] != $0.available } }
     var skippedList: [AppUpdate] { all.filter { skipped[$0.id] == $0.available } }
     var homebrew: Bool { scan?.homebrew ?? false }
+    /// What one click can install.
+    /// The App Store only opens its page, one app at a time.
+    var installable: [AppUpdate] { pending.filter { $0.method != .appStore && $0.installsHere(homebrew: homebrew) } }
 
     func isSkipped(_ update: AppUpdate) -> Bool { skipped[update.id] == update.available }
 
@@ -313,12 +324,12 @@ final class AppUpdatesModel {
     }
 
     /// Queues updates; they install one at a time (downloads share the
-    /// connection and Homebrew has one lock). A developer's page opens
-    /// instead when only one is asked for.
+    /// connection and Homebrew has one lock). One that can't be installed
+    /// from here opens its developer's page, or the app, which updates itself.
     func install(_ updates: [AppUpdate]) {
         for update in updates {
             if !update.installsHere(homebrew: homebrew) {
-                if updates.count == 1, let page = update.homepage.flatMap(URL.init(string:)) { NSWorkspace.shared.open(page) }
+                if updates.count == 1 { NSWorkspace.shared.open(update.homepage.flatMap(URL.init(string:)) ?? URL(fileURLWithPath: update.id)) }
                 continue
             }
             if progress[update.id]?.busy == true || isSkipped(update) { continue }
@@ -455,7 +466,7 @@ final class AddonsModel {
             self.addons?.removeAll { result.removed.contains($0.id) }
             AppsReport.finish(done: done.count, noun: ("item", "items"), verb: "moved to the Trash",
                               bytes: done.compactMap(\.bytes).reduce(0, +),
-                              failed: result.failed.map { (names[$0.path] ?? Paths.tilde($0.path), $0.reason) },
+                              failed: result.failed.map { (names[$0.path] ?? Clean.shown(Paths.tilde($0.path)), $0.reason) },
                               moved: result.moved) { AddonsModel.shared.scan() }
         }
     }
@@ -524,7 +535,7 @@ enum AppsReport {
     /// After a footprint map's removal.
     static func finish(_ result: Footprint.RemoveResult, bytes: Int64, afterUndo: (() -> Void)? = nil) {
         finish(done: result.removed.count, noun: ("item", "items"), verb: "moved to the Trash", bytes: bytes,
-               failed: result.failed.map { (Paths.tilde($0.path), $0.reason) }, moved: result.undo, afterUndo: afterUndo)
+               failed: result.failed.map { (Clean.shown(Paths.tilde($0.path)), $0.reason) }, moved: result.undo, afterUndo: afterUndo)
     }
 
     static func finish(done: Int, noun: (String, String), verb: String, bytes: Int64, failed: [(String, String)],
@@ -554,10 +565,13 @@ enum AppsReport {
 
 /// `--apps-view tools|plugins|unused|broken` opens a page on one view
 /// (snapshots and tests).
-/// `--apps-select <name>` picks an app or plug-in by name.
+/// `--apps-select <name>` picks an app or plug-in by name, `--apps-check
+/// <name,name>` ticks some, `--apps-uninstall` opens the sheet for them.
 enum AppsLaunchView {
     static let value = argument("--apps-view")
     static let select = argument("--apps-select")
+    static let check = Set((argument("--apps-check") ?? "").split(separator: ",").map(String.init))
+    static let uninstalls = ProcessInfo.processInfo.arguments.contains("--apps-uninstall")
 
     private static func argument(_ flag: String) -> String? {
         let args = ProcessInfo.processInfo.arguments

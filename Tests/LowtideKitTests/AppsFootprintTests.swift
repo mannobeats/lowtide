@@ -119,10 +119,23 @@ final class AppsScratch {
         s.plist("Applications/Figma.app/Contents/Info.plist", ["CFBundleIdentifier": "com.figma.Desktop", "CFBundleShortVersionString": "126.1.4"])
         let app = InstalledApps.describe(s.url.appending(path: "Applications/Figma.app"), brew: ["Figma.app": "figma"])
         #expect(app.name == "Figma" && app.version == "126.1.4" && app.source == .homebrew && app.brewToken == "figma" && !app.protected)
-        #expect(app.unused(now: .now))
-        var used = app
-        used.lastUsed = .now.addingTimeInterval(-86_400)
-        #expect(!used.unused())
+        // Just installed: not opened yet isn't unused.
+        #expect(!app.unused())
+        var old = app
+        old.added = .now.addingTimeInterval(-200 * 86_400)
+        #expect(old.unused())
+        old.lastUsed = .now.addingTimeInterval(-86_400)
+        #expect(!old.unused())
+    }
+
+    /// Spotlight knows nothing about most apps; what they write tells.
+    @Test func readsLastUseFromWhatAnAppWrites() throws {
+        let s = AppsScratch()
+        s.plist("Library/Preferences/com.figma.Desktop.plist", ["a": "b"])
+        let date = Date(timeIntervalSince1970: 1_780_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: s.path + "/Library/Preferences/com.figma.Desktop.plist")
+        #expect(InstalledApps.lastUsed(s.path + "/Figma.app", bundleID: "com.figma.Desktop", home: s.path) == date)
+        #expect(InstalledApps.lastUsed(s.path + "/Other.app", bundleID: "com.other.App", home: s.path) == nil)
     }
 }
 
@@ -334,6 +347,45 @@ final class AppsScratch {
     }
 }
 
+/// Receipts can list tens of thousands of files (a whole DAW).
+@Suite struct PackageRootsTests {
+    @Test func bigReceiptsAreQuick() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "lowtide-roots-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/Big.app/Contents", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: root + "/shared", withIntermediateDirectories: true)
+        for name in ["shared/mine.txt", "shared/other.txt", "Big.app/Contents/a"] { try Data().write(to: URL(fileURLWithPath: root + "/" + name)) }
+        let listed = (0..<30_000).map { root + "/Big.app/Contents/r\($0 % 300)/file\($0)" }
+        let paths = [root + "/Big.app", root + "/Big.app/Contents", root + "/Big.app/Contents/a", root + "/shared", root + "/shared/mine.txt"] + listed
+        let took = ContinuousClock().measure {
+            #expect(Footprint.packageRoots(paths, names: ["Big app"]).sorted() == [root + "/Big.app", root + "/shared/mine.txt"])
+        }
+        #expect(took < .seconds(2))
+        #expect(Footprint.components("/a//b/c/") == 3)
+    }
+}
+
+@Suite struct TreemapLayoutTests {
+    @Test func areasFollowWeightsAndNothingOverlaps() {
+        let box = CGRect(x: 10, y: 20, width: 600, height: 340)
+        let weights: [Double] = [6, 0, 6, 4, 3, 2, 2, 1, 0.01]
+        let rects = TreemapLayout.rects(weights, in: box)
+        let total = weights.reduce(0, +)
+        for (weight, rect) in zip(weights, rects) where weight > 0 {
+            #expect(abs(rect.width * rect.height - weight / total * box.width * box.height) < 0.5)
+            #expect(box.insetBy(dx: -0.01, dy: -0.01).contains(rect))
+        }
+        #expect(rects[1].isNull)
+        for (i, a) in rects.enumerated() where !a.isNull {
+            for b in rects[(i + 1)...] where !b.isNull { #expect(a.insetBy(dx: 0.01, dy: 0.01).intersection(b).isEmpty) }
+        }
+        // The big ones stay close to square.
+        #expect(rects.prefix(5).filter { !$0.isNull }.allSatisfy { max($0.width / $0.height, $0.height / $0.width) < 3 })
+        #expect(TreemapLayout.rects([], in: box).isEmpty)
+        #expect(TreemapLayout.rects([1], in: .zero) == [.null])
+    }
+}
+
 @Suite struct AppsDiskUsageTests {
     @Test func countsAllocatedBytesOnceForHardLinks() async throws {
         let s = AppsScratch()
@@ -464,6 +516,17 @@ final class AppsScratch {
 }
 
 @Suite struct AppsPluginTests {
+    /// One maker, however its formats spell it.
+    @Test func spellsAMakerOneWay() {
+        func found(_ stem: String, _ vendor: String, _ format: String) -> AudioPlugins.Found {
+            AudioPlugins.Found(stem: stem, format: PluginFormat(format: format, path: "/x/\(stem).\(format)", user: false, bundleID: nil, version: nil), vendor: vendor)
+        }
+        let products = AudioPlugins.group([found("Ozone", "iZotope", "AU"), found("Ozone", "Izotope", "VST3"), found("RX", "Izotope", "AAX"),
+                                           found("Pro-Q", "Fabfilter", "VST3"), found("Pro-L", "FabFilter", "AU")])
+        #expect(Set(products.compactMap(\.vendor)) == ["iZotope", "FabFilter"])
+        #expect(products.count == 4)
+    }
+
     @Test func takesTheVendorFromReverseDNSOnly() {
         #expect(AudioPlugins.vendorFromID("com.arturia.Pigments") == "Arturia")
         #expect(AudioPlugins.vendorFromID("jp.co.roland.zenology") == "Roland")

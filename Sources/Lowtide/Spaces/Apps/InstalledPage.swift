@@ -1,45 +1,27 @@
 import LowtideKit
 import SwiftUI
 
-/// Every app on this Mac: the answer first (what can be updated, how much
-/// space apps take), then the list on the left and the selected app's files
-/// on the right. Uninstall removes an app and everything it left, to the Trash.
+/// Every app on this Mac: how much they take, the list on the left, and on
+/// the right the whole library as a map, or the picked app's files. Uninstall
+/// removes an app and everything it left, to the Trash.
 struct InstalledPage: View {
     @Environment(\.palette) private var palette
     private var model = InstalledAppsModel.shared
     private var updates = AppUpdatesModel.shared
     @State private var query = ""
-    @State private var filter: Filter = Filter(rawValue: AppsLaunchView.value ?? "") ?? .all
+    @State private var filter: AppsFilter = AppsFilter(rawValue: AppsLaunchView.value ?? "") ?? .all
     @State private var sort: Sort = .size
     @State private var selectedID: String?
     @State private var checks = Checks<String>()
-    @State private var confirm: ConfirmRequest?
+    @State private var uninstall: UninstallPlan?
     @FocusState private var listFocused: Bool
-
-    enum Filter: String, CaseIterable {
-        case all, updates, unused, large, appStore = "appstore", homebrew, direct, adoptable, broken
-
-        var label: String {
-            switch self {
-            case .all: "All apps"
-            case .updates: "Can be updated"
-            case .unused: "Unused for 3 months"
-            case .large: "Over 1 GB"
-            case .appStore: "From the App Store"
-            case .homebrew: "From Homebrew"
-            case .direct: "Downloaded"
-            case .adoptable: "Homebrew can adopt"
-            case .broken: "Broken Homebrew records"
-            }
-        }
-    }
 
     enum Sort: String, CaseIterable {
         case size, used, name
         var label: String {
             switch self {
             case .size: "Largest"
-            case .used: "Least used"
+            case .used: "Least Used"
             case .name: "Name"
             }
         }
@@ -49,7 +31,7 @@ struct InstalledPage: View {
         Dictionary(updates.pending.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private func matches(_ app: InstalledApp, _ filter: Filter, _ updates: [String: AppUpdate]) -> Bool {
+    private func matches(_ app: InstalledApp, _ filter: AppsFilter, _ updates: [String: AppUpdate]) -> Bool {
         switch filter {
         case .all: true
         case .updates: updates[app.path] != nil
@@ -60,11 +42,12 @@ struct InstalledPage: View {
         case .large: (app.bytes ?? 0) >= 1_000_000_000
         case .appStore: app.source == .appStore
         case .homebrew: app.source == .homebrew
+        case .setapp: app.source == .setapp
         case .direct: app.source == .direct
         }
     }
 
-    private func count(_ filter: Filter, _ updates: [String: AppUpdate]) -> Int {
+    private func count(_ filter: AppsFilter, _ updates: [String: AppUpdate]) -> Int {
         filter == .broken ? model.records.broken.count : model.apps.filter { matches($0, filter, updates) }.count
     }
 
@@ -87,16 +70,15 @@ struct InstalledPage: View {
         let visible = visible(updates)
         let removable = visible.filter { !$0.protected }.map(\.id)
         VStack(spacing: 0) {
-            hero(updates)
+            hero
                 .padding(.horizontal, Space.page + 4)
-                .padding(.top, Space.lg)
-                .padding(.bottom, Space.lg)
+                .padding(.vertical, Space.lg)
             SplitList(
                 query: $query,
                 searchPrompt: "Search apps",
                 selectAll: filter == .broken || removable.isEmpty ? nil : (
                     checks.state(of: removable),
-                    "\(visible.count) shown · \(LowtideFormat.bytes(visible.compactMap(\.bytes).reduce(0, +)))",
+                    "\(LowtideFormat.count(visible.count, "app")) · \(LowtideFormat.bytes(visible.compactMap(\.bytes).reduce(0, +)))",
                     { checks.set(removable, on: checks.state(of: removable) != .on) }
                 )
             ) {
@@ -104,75 +86,93 @@ struct InstalledPage: View {
             } list: {
                 list(visible, updates: updates)
             } detail: {
-                detail(updates)
+                detail(visible, updates: updates)
             }
         }
         .onAppear {
             model.scanIfNeeded()
-            listFocused = false
             if let name = AppsLaunchView.select { selectedID = model.apps.first { $0.name == name }?.id }
+            if !AppsLaunchView.check.isEmpty {
+                checks.only(model.apps.filter { AppsLaunchView.check.contains($0.name) }.map(\.id))
+                if AppsLaunchView.uninstalls { askUninstall(Array(checks.ids)) }
+            }
         }
         .onChange(of: model.apps.map(\.id)) { _, ids in
             checks.keep(Set(ids))
             if selectedID == nil, let name = AppsLaunchView.select { selectedID = model.apps.first { $0.name == name }?.id }
         }
-        .confirmation($confirm)
+        .onExitCommand { if selectedID != nil { close() } else { checks.clear() } }
+        .sheet(item: $uninstall) { plan in
+            UninstallSheet(plan: plan) { removals in
+                // The checks stay while it runs: the bar shows how far it is,
+                // and what's gone drops out of them as it goes.
+                model.uninstall(removals)
+                if let id = selectedID, removals.contains(where: { $0.app.id == id }) { selectedID = nil }
+            }
+        }
     }
+
+    private func close() { withAnimation(Motion.base) { selectedID = nil } }
 
     // MARK: - Hero
 
-    private func hero(_ updates: [String: AppUpdate]) -> some View {
+    private var hero: some View {
         let apps = model.apps
-        let bytes = apps.compactMap(\.bytes).reduce(0, +)
-        let unusedBytes = apps.filter { matches($0, .unused, updates) }.compactMap(\.bytes).reduce(0, +)
-        let pending = self.updates.pending.count
+        let pending = updates.pending.count
         let title = apps.isEmpty ? "Looking through your apps"
-            : pending > 0 ? "\(LowtideFormat.count(pending, "app")) can be updated"
-            : apps.count == 1 ? "Your app is up to date" : "All \(apps.count) apps are up to date"
-        var detail = apps.isEmpty ? "Measuring every app in Applications and where it came from." : "\(LowtideFormat.count(apps.count, "app")) use \(LowtideFormat.bytes(bytes))"
-        if !apps.isEmpty, unusedBytes > 0 { detail += " · \(LowtideFormat.bytes(unusedBytes)) of it in apps you haven’t opened in 3 months" }
+            : model.totalBytes == 0 ? LowtideFormat.count(apps.count, "app")
+            : "\(LowtideFormat.count(apps.count, "app")) use \(LowtideFormat.bytes(model.totalBytes))"
+        let facts = model.unused.isEmpty ? nil : "\(model.unused.count) not opened in 3 months, \(LowtideFormat.bytes(model.unusedBytes))"
         return HStack(alignment: .top) {
-            PageHero(title, detail: detail, art: "apps") {
+            PageHero(title, detail: facts, art: "apps") {
                 if pending > 0 {
-                    Button("Review updates") { AppModel.shared.open(.appsUpdates) }.buttonStyle(.primary)
+                    Button("Review \(LowtideFormat.count(pending, "update"))") {
+                        updates.view = .apps
+                        AppModel.shared.open(.appsUpdates)
+                    }
+                    .buttonStyle(.primary)
                 }
-                if unusedBytes > 0, filter != .unused {
-                    Button("Show unused apps") { withAnimation(Motion.base) { filter = .unused } }.buttonStyle(.secondary)
+                if !model.unused.isEmpty {
+                    let on = filter == .unused
+                    Button(on ? "Show all apps" : "Show unused") { show(on ? .all : .unused) }.buttonStyle(.secondary)
                 }
             }
-            IconButton("arrow.clockwise", help: model.scanning ? "Scanning…" : "Scan again") { model.scan() }
+            IconButton("arrow.clockwise", help: model.scanning ? "Measuring" : "Measure again") { model.scan(fresh: true) }
                 .disabled(model.scanning)
-                .rotationEffect(.degrees(model.scanning ? 360 : 0))
-                .animation(model.scanning ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: model.scanning)
+                .symbolEffect(.rotate, options: .repeat(.continuous), isActive: model.scanning)
+        }
+    }
+
+    private func show(_ next: AppsFilter) {
+        withAnimation(Motion.base) {
+            filter = next
+            selectedID = nil
         }
     }
 
     // MARK: - Filters
 
     private func filters(_ updates: [String: AppUpdate]) -> some View {
-        // Shown while there's something in them, or while one is chosen.
-        let options = Filter.allCases.filter { option in
-            switch option {
-            case .updates, .adoptable, .broken: count(option, updates) > 0 || filter == option
-            default: true
-            }
-        }
-        return HStack(spacing: Space.sm) {
-            Picker("Show", selection: $filter) {
+        // Only what has something in it, or is chosen.
+        let options = AppsFilter.allCases.filter { $0 == .all || $0 == filter || count($0, updates) > 0 }
+        return HStack(spacing: Space.xs) {
+            Picker("Show", selection: Binding(get: { filter }, set: { show($0) })) {
                 ForEach(options, id: \.self) { option in
+                    if option == .appStore || option == .adoptable { Divider() }
                     Text("\(option.label) (\(count(option, updates)))").tag(option)
                 }
             }
             .labelsHidden()
+            .controlSize(.small)
             .frame(maxWidth: .infinity, alignment: .leading)
-            Picker("Sort", selection: $sort) {
-                ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
+            IconMenu("arrow.up.arrow.down", help: "Sort: \(sort.label)") {
+                Picker("Sort", selection: $sort) {
+                    ForEach(Sort.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.inline)
             }
-            .labelsHidden()
-            .frame(width: 112)
             .disabled(filter == .broken)
         }
-        .controlSize(.small)
     }
 
     // MARK: - List
@@ -183,40 +183,46 @@ struct InstalledPage: View {
             BrokenRecordsList()
         } else {
             let order = visible.filter { !$0.protected }.map(\.id)
-            ZStack(alignment: .bottom) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(visible) { app in
-                                row(app, update: updates[app.path], order: order).id(app.id)
-                            }
-                        }
-                        .padding(.vertical, Space.xs)
-                        .padding(.bottom, checks.isEmpty ? 0 : 56)
-                    }
-                    .overlay {
-                        if visible.isEmpty, !model.scanning {
-                            EmptyState(query.isEmpty ? "No apps here" : "No matching apps", symbol: "app.dashed",
-                                       message: query.isEmpty ? "Nothing on this Mac matches this filter." : "Try another name or bundle id.")
-                        } else if visible.isEmpty {
-                            ScanningState(title: "Looking through Applications")
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visible) { app in
+                            row(app, update: updates[app.path], order: order).id(app.id)
                         }
                     }
-                    .focusable()
-                    .focused($listFocused)
-                    .focusEffectDisabled()
-                    .onKeyPress(.downArrow) { move(1, in: visible, proxy) }
-                    .onKeyPress(.upArrow) { move(-1, in: visible, proxy) }
-                    .onKeyPress(.space) {
-                        guard let id = selectedID, order.contains(id) else { return .ignored }
-                        checks.toggle(id, in: order, shift: false)
-                        return .handled
-                    }
-                    .onDeleteCommand { if let id = selectedID ?? checks.ids.first { askUninstall(checks.targets(id)) } }
+                    .padding(.vertical, Space.xs)
                 }
-                if !checks.isEmpty { bulkBar() }
+                // An inset, not an overlay: the last rows scroll clear of it.
+                .safeAreaInset(edge: .bottom, spacing: 0) { bulkBar }
+                .overlay {
+                    if visible.isEmpty, model.apps.isEmpty {
+                        SkeletonRows(count: 9, rowHeight: 44).frame(maxHeight: .infinity, alignment: .top)
+                    } else if visible.isEmpty {
+                        EmptyState(query.isEmpty ? "No apps here" : "No matches", symbol: "app.dashed")
+                    }
+                }
+                .focusable()
+                .focused($listFocused)
+                .focusEffectDisabled()
+                .onKeyPress(.downArrow) { move(1, in: visible, proxy) }
+                .onKeyPress(.upArrow) { move(-1, in: visible, proxy) }
+                .onKeyPress(.space) {
+                    guard let id = selectedID, order.contains(id) else { return .ignored }
+                    checks.toggle(id, in: order, shift: false)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    guard selectedID != nil else { return .ignored }
+                    close()
+                    return .handled
+                }
+                .onDeleteCommand { if let id = selectedID ?? checks.ids.first { askUninstall(checks.targets(id)) } }
+                .onChange(of: selectedID) { _, id in
+                    // Picked on the map: bring its row along.
+                    if let id, !listFocused { withAnimation(Motion.base) { proxy.scrollTo(id) } }
+                }
             }
-            .animation(Motion.base, value: checks.isEmpty)
+            .animation(Motion.spring, value: checks.isEmpty)
         }
     }
 
@@ -238,8 +244,8 @@ struct InstalledPage: View {
             dimmed: stage != nil,
             onCheck: { checks.toggle(app.id, in: order) },
             onSelect: {
-                selectedID = app.id
                 listFocused = true
+                withAnimation(Motion.base) { selectedID = app.id }
             }
         ) {
             AppsIcon(path: app.path, size: 30)
@@ -250,27 +256,24 @@ struct InstalledPage: View {
                         Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(palette.ink4.color).help("Part of macOS")
                     }
                 }
-                HStack(spacing: 0) {
+                Group {
                     if let update {
                         Text("Update to \(update.available)").foregroundStyle(palette.warn.color)
                     } else {
-                        Text(appsLastOpened(app.lastUsed).capitalizedFirst)
+                        Text(appsLastOpened(app) ?? app.source.label)
                     }
-                    Text(" · \(app.source.label)")
                 }
                 .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
             if let stage {
                 HStack(spacing: 4) {
-                    if stage != "Waiting" && stage != "Done" { ProgressView().controlSize(.mini) }
+                    if stage == "Removing" { ProgressView().controlSize(.mini) }
                     Text(stage == "Done" ? "Removed" : stage).font(.ui(.xxs))
                 }
                 .foregroundStyle(palette.ink3.color)
-            } else if let bytes = app.bytes {
-                Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
             } else {
-                Text("…").font(.mono(.xs)).foregroundStyle(palette.ink4.color).help("Measuring")
+                Clean.SizeLabel(bytes: app.bytes, measuring: model.measuring > 0)
             }
         }
         .contextMenu {
@@ -278,8 +281,8 @@ struct InstalledPage: View {
                 Button("Update to \(update.available)") { AppModel.shared.open(.appsUpdates) }
                 Divider()
             }
-            Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: app.path)) }
             PathMenu(app.path)
+            if let id = app.bundleID { Button("Copy Bundle ID") { Files.copy(id) } }
             if let cask = model.records.adoptable(app) {
                 Button("Let Homebrew Adopt It") { model.adopt([cask]) }.disabled(model.brewBusy)
             }
@@ -290,61 +293,58 @@ struct InstalledPage: View {
         }
     }
 
-    private func bulkBar() -> some View {
-        let checked = model.apps.filter { checks.has($0.id) }
-        let adoptable = checked.compactMap { model.records.adoptable($0) }
-        let working = model.bulk != nil
-        return SelectionBar(
-            count: checks.count, noun: "app",
-            status: model.bulk?.text ?? LowtideFormat.bytes(checked.compactMap(\.bytes).reduce(0, +)),
-            progress: model.bulk?.fraction, working: working,
-            clear: { checks.clear() }
-        ) {
-            if !adoptable.isEmpty {
-                Button {
-                    model.adopt(adoptable)
-                    checks.clear()
-                } label: {
-                    Label("Adopt \(adoptable.count)", systemImage: "shippingbox")
+    @ViewBuilder private var bulkBar: some View {
+        if !checks.isEmpty {
+            let checked = model.apps.filter { checks.has($0.id) }
+            let adoptable = checked.compactMap { model.records.adoptable($0) }
+            let working = model.bulk != nil
+            SelectionBar(
+                count: checks.count, noun: "app",
+                status: model.bulk?.text ?? LowtideFormat.bytes(checked.compactMap(\.bytes).reduce(0, +)),
+                progress: model.bulk?.fraction, working: working,
+                clear: { checks.clear() }
+            ) {
+                if !adoptable.isEmpty {
+                    Button {
+                        model.adopt(adoptable)
+                        checks.clear()
+                    } label: {
+                        Label("Adopt \(adoptable.count)", systemImage: "shippingbox")
+                    }
+                    .buttonStyle(.lowtide(.secondary, size: .small))
+                    .disabled(model.brewBusy || working)
+                    .help("Homebrew keeps them up to date from now on")
                 }
-                .buttonStyle(.lowtide(.secondary, size: .small))
-                .disabled(model.brewBusy)
-                .help("Let Homebrew keep them up to date. They aren’t reinstalled.")
+                Button("Uninstall") { askUninstall(Array(checks.ids)) }
+                    .buttonStyle(.lowtide(.destructive, size: .small))
+                    .disabled(working)
             }
-            Button("Uninstall") { askUninstall(Array(checks.ids)) }
-                .buttonStyle(.lowtide(.destructive, size: .small))
-                .disabled(working)
+            .padding(Space.sm)
         }
-        .padding(Space.sm)
     }
 
     private func askUninstall(_ ids: [String]) {
-        let apps = model.apps.filter { ids.contains($0.id) && !$0.protected }
+        let apps = model.apps.filter { ids.contains($0.id) && !$0.protected && model.removing[$0.id] == nil }
         guard !apps.isEmpty else { return }
-        confirm = ConfirmRequest(
-            title: apps.count == 1 ? "Uninstall \(apps[0].name)?" : "Uninstall \(apps.count) apps?",
-            message: "\(appsNames(apps.map(\.name))), with \(apps.count == 1 ? "its" : "their") settings, caches and support files. "
-                + "Everything goes to the Trash, so you can restore it until you empty it. Running apps are quit first; files shared with other products are kept.",
-            confirm: "Move to Trash"
-        ) {
-            // The checks stay while it runs: the bar shows how far it is, and
-            // what's gone drops out of them as it goes.
-            model.uninstall(apps)
-            if let id = selectedID, ids.contains(id) { selectedID = nil }
-        }
+        uninstall = UninstallPlan(apps, prefixes: model.prefixes)
     }
 
     // MARK: - Detail
 
     @ViewBuilder
-    private func detail(_ updates: [String: AppUpdate]) -> some View {
+    private func detail(_ visible: [InstalledApp], updates: [String: AppUpdate]) -> some View {
         if filter == .broken {
-            EmptyState("Broken Homebrew records", symbol: "shippingbox",
-                       message: "Homebrew still lists these apps, but their bundle is gone from Applications. Pick one to reinstall it, or remove the record.")
+            EmptyState("Broken Homebrew records", symbol: "shippingbox", message: "Homebrew still lists these, but the apps are gone.")
         } else if let app = model.app(selectedID) {
             if app.protected {
-                EmptyState("\(app.name) is part of macOS", symbol: "lock",
-                           message: "Apps that ship with macOS are protected by the system.")
+                VStack(spacing: Space.md) {
+                    AppsIcon(path: app.path, size: 72)
+                    Text(app.name).font(.title(.lg)).foregroundStyle(palette.ink.color)
+                    Text("Part of macOS").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    Button("Open") { Files.open(app.path) }.buttonStyle(.secondary).padding(.top, Space.sm)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topTrailing) { IconButton("xmark", help: "Close (Esc)", action: close).padding(Space.lg) }
             } else {
                 FootprintMap(
                     model: FootprintModel(
@@ -356,22 +356,61 @@ struct InstalledPage: View {
                                                                        brewToken: paths.contains(app.path) ? app.brewToken : nil),
                                                     progress: progress)
                         }),
-                    subject: "\(app.name) and its files",
+                    name: app.name, verb: "Uninstall",
                     onRemoved: { result, bytes in
                         AppsReport.finish(result, bytes: bytes) { InstalledAppsModel.shared.scan() }
                         guard !FileManager.default.fileExists(atPath: app.path) else { return }
                         model.forget([app.id])
                         // Another app may have been picked meanwhile.
-                        if selectedID == app.id { selectedID = nil }
-                    }
+                        if selectedID == app.id { close() }
+                    },
+                    onClose: close
                 ) {
                     AppHeader(app: app, update: updates[app.path], adoptable: model.records.adoptable(app))
                 }
                 .id(app.id)
+                .transition(.opacity)
             }
         } else {
-            EmptyState("Select an app", symbol: "app.badge",
-                       message: "Pick an app to see its version, where it came from and every file it put on this Mac, including hidden ones. Uninstall removes them all.")
+            AppsOverview(apps: visible, filter: filter, checked: checks.ids, show: show) { app in
+                if NSEvent.modifierFlags.contains(.command), !app.protected {
+                    withAnimation(Motion.base) { checks.toggle(app.id, in: visible.map(\.id), shift: false) }
+                } else {
+                    listFocused = false
+                    withAnimation(Motion.base) { selectedID = app.id }
+                }
+            } uninstall: { app in
+                askUninstall(checks.targets(app.id))
+            }
+            .transition(.opacity)
+        }
+    }
+}
+
+enum AppsFilter: String, CaseIterable {
+    case all, updates, unused, large, appStore = "appstore", homebrew, setapp, direct, adoptable, broken
+
+    var label: String {
+        switch self {
+        case .all: "All apps"
+        case .updates: "With updates"
+        case .unused: "Not opened in 3 months"
+        case .large: "Over 1 GB"
+        case .appStore: "From the App Store"
+        case .homebrew: "From Homebrew"
+        case .setapp: "From Setapp"
+        case .direct: "Downloaded"
+        case .adoptable: "Homebrew can adopt"
+        case .broken: "Broken Homebrew records"
+        }
+    }
+
+    init(_ source: InstalledApp.Source) {
+        self = switch source {
+        case .appStore: .appStore
+        case .homebrew: .homebrew
+        case .setapp: .setapp
+        case .direct: .direct
         }
     }
 }
@@ -403,8 +442,8 @@ private struct AppHeader: View {
                 }
                 .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                 HStack(spacing: 0) {
-                    Text(appsLastOpened(app.lastUsed).capitalizedFirst).foregroundStyle(palette.ink3.color)
-                    if let id = app.bundleID { Text(" · "); Text(id).font(.mono(.xxs)).textSelection(.enabled) }
+                    if let opened = appsLastOpened(app) { Text(opened + " · ").foregroundStyle(palette.ink3.color) }
+                    if let id = app.bundleID { Text(id).font(.mono(.xxs)).textSelection(.enabled) }
                 }
                 .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1)
                 if update != nil || adoptable != nil {
@@ -421,7 +460,7 @@ private struct AppHeader: View {
                             }
                             .buttonStyle(.lowtide(.secondary, size: .small))
                             .disabled(model.brewBusy)
-                            .help("Let Homebrew keep it up to date. It isn’t reinstalled.")
+                            .help("Homebrew keeps it up to date from now on")
                         }
                     }
                     .padding(.top, Space.sm)
@@ -430,9 +469,4 @@ private struct AppHeader: View {
             Spacer(minLength: 0)
         }
     }
-}
-
-private extension String {
-    /// `opened 3 days ago` → `Opened 3 days ago`.
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

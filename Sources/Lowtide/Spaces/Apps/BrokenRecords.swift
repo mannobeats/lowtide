@@ -32,7 +32,7 @@ struct BrokenRecordsList: View {
         }
         .overlay {
             if model.records.broken.isEmpty {
-                EmptyState("No broken records", symbol: "checkmark.circle", message: "Every app Homebrew installed is still in Applications.")
+                EmptyState("No broken records", symbol: "checkmark.circle", message: "Homebrew’s apps are all in Applications.")
             }
         }
         .sheet(item: Binding(get: { open.map(Identified.init) }, set: { open = $0?.cask })) { item in
@@ -110,18 +110,18 @@ private struct CaskSheet: View {
                     .buttonStyle(.lowtide(.secondary, size: .small))
             }
             HStack(spacing: Space.sm) {
-                Button(pending == .uninstall ? Brew.Action.uninstall.progress : "Remove app only", role: .destructive) {
+                Button(pending == .uninstall ? Brew.Action.uninstall.progress : "Remove record", role: .destructive) {
                     confirm = ConfirmRequest(
-                        title: "Remove \(cask.name) only?",
-                        message: "Homebrew forgets \(cask.name). Its settings, caches and support files stay; Leftovers in Cleanup finds those.",
-                        confirm: "Remove the record"
+                        title: "Remove \(cask.name)’s record?",
+                        message: "Homebrew forgets it. Its files stay, and show up in Leftovers.",
+                        confirm: "Remove Record"
                     ) { model.brew(.uninstall, cask) }
                 }
                 .buttonStyle(.destructive)
                 .disabled(locked)
                 Spacer()
                 Button("Close", action: close).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
-                Button(pending == .repair ? Brew.Action.repair.progress : "Repair & reinstall") { model.brew(.repair, cask) }
+                Button(pending == .repair ? Brew.Action.repair.progress : "Repair") { model.brew(.repair, cask) }
                     .buttonStyle(.primary)
                     .disabled(locked)
                     .keyboardShortcut(.defaultAction)

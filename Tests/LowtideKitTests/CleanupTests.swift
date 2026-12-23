@@ -100,6 +100,57 @@ final class CleanupScratch {
         #expect(abs((ours ?? 0) - theirs) < max(theirs / 1000, 1_000_000))
     }
 
+    /// One folder that takes long mustn't hold back the ones that are done,
+    /// and it grows on screen while it's walked.
+    @Test func streamsRunningTotalsAndParts() async {
+        let s = CleanupScratch()
+        for i in 0..<30 { s.file("one/deep\(i)/x.bin", bytes: 20_000) }
+        s.file("one/movie.mov", bytes: 3_000_000)
+        s.file("two/y.bin", bytes: 50_000)
+        s.file("file.bin", bytes: 9_000)
+        let paths = ["one", "two", "file.bin", "missing"].map(s.path)
+        var last: [Int: DiskSize.Report] = [:]
+        for await batch in DiskSize.stream(paths, parts: true, every: .milliseconds(5)) {
+            for report in batch {
+                #expect((report.bytes ?? 0) >= (last[report.index]?.bytes ?? 0))
+                #expect(last[report.index]?.finished != true)
+                last[report.index] = report
+            }
+        }
+        #expect(last.values.allSatisfy(\.finished) && last.count == 4)
+        #expect(last[3]?.bytes == nil)
+        #expect(last[0]?.bytes == (await DiskSize.measure(paths[0])))
+        #expect(last[0]?.parts.first == FolderPart(name: "movie.mov", bytes: 3_002_368, isDir: false) || last[0]?.parts.first?.name == "movie.mov")
+        #expect(last[0]?.parts.count == 16)
+        #expect(last[0]?.parts.dropFirst().allSatisfy { $0.isDir && $0.bytes >= 20_000 } == true)
+    }
+
+    /// Locked is unknown, not empty.
+    @Test func aFolderThatCantBeOpenedHasNoSize() async throws {
+        let s = CleanupScratch()
+        s.file("locked/x.bin", bytes: 10_000)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: s.path("locked"))
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: s.path("locked")) }
+        #expect(await DiskSize.measure(s.path("locked")) == nil)
+        #expect(await DiskSize.measure([s.path("locked"), s.root])[0] == nil)
+    }
+
+    @Test func remembersSizesUntilTheyAgeOrChange() throws {
+        let s = CleanupScratch()
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        var cache = SizeCache()
+        cache.record("/a", 5, mark: "1.0", at: now.addingTimeInterval(-3600))
+        cache.record("/old", 6, at: now.addingTimeInterval(-90 * 86_400))
+        #expect(cache.isFresh("/a", within: 7200, mark: "1.0", now: now))
+        #expect(!cache.isFresh("/a", within: 7200, mark: "1.1", now: now))
+        #expect(!cache.isFresh("/a", within: 60, now: now))
+        #expect(!cache.isFresh("/b", within: 60, now: now))
+        let file = URL(fileURLWithPath: s.path("sizes.json"))
+        cache.save(to: file, now: now)
+        let back = SizeCache.load(from: file)
+        #expect(back["/a"] == 5 && back["/old"] == nil)
+    }
+
     @Test func readsTheVolume() {
         let volume = DiskSize.volume(at: NSHomeDirectory())
         #expect(volume != nil && volume!.total > volume!.available && volume!.available > 0)
@@ -113,7 +164,7 @@ final class CleanupScratch {
         s.file("store/v12")
         #expect(CleanupTargets.storeVersions(s.path("store")).map(CleanupFS.name) == ["v3", "v10", "v11"])
         let pnpm = CleanupTargets.caches.first { $0.id == "pnpm" }!
-        #expect(CleanupTargets.describe(pnpm, path: s.path("store")).hasPrefix("Holds v3, v10, v11: pnpm prunes"))
+        #expect(CleanupTargets.describe(pnpm, path: s.path("store")).contains("v3, v10, v11"))
     }
 
     /// pnpm must be told the store it prunes and where to
@@ -175,6 +226,27 @@ final class CleanupScratch {
         #expect(CleanupTargets.validArtifact(s.path("home-link/proj/node_modules"), home: s.path("home-link")) != nil)
     }
 
+    /// The Devices folder holds every simulator; only dead ones count.
+    @Test func countsOnlyUnavailableSimulators() {
+        let json = #"{"devices":{"iOS-17":[{"udid":"B","isAvailable":false},{"udid":"A","isAvailable":false}],"iOS-26":[{"udid":"C","isAvailable":true}]}}"#
+        #expect(CleanupTargets.unavailable(json) == ["A", "B"])
+        #expect(CleanupTargets.unavailable(#"{"devices":{}}"#).isEmpty)
+        #expect(CleanupTargets.unavailable("").isEmpty)
+    }
+
+    /// Projects on another disk are found and can be cleaned.
+    @Test func findsProjectsOnOtherDisks() {
+        let s = CleanupScratch()
+        s.dir("Vol/work/app/.git")
+        s.dir("Vol/work/site/.git")
+        s.dir("Vol/a/b/tool/.git")
+        s.dir("Vol/a/b/c/toodeep/.git")
+        s.dir("Vol/plain/files")
+        #expect(CleanupTargets.externalRoots(volumes: s.root) == [s.path("Vol/a/b"), s.path("Vol/work")])
+        #expect(FolderScan.allowedPlace("/Volumes/Work/app/node_modules", home: "/Users/me"))
+        #expect(!FolderScan.allowedPlace("/Volumes/Work", home: "/Users/me"))
+    }
+
     @Test func preselectsSafeCachesAndStaleProjects() {
         let now = Date()
         func item(_ group: Reclaimable.Group, _ safety: Reclaimable.Safety, daysAgo: Double?) -> Reclaimable {
@@ -211,6 +283,19 @@ final class CleanupScratch {
         #expect(back.restored == 1)
         #expect(back.failed.map(\.path) == [s.path("never")])
         #expect(CleanupFS.exists(file))
+    }
+}
+
+@Suite struct InstallerHintTests {
+    /// Notion is installed, Notion Calendar isn't: its installer isn't done.
+    @Test(arguments: [
+        ("Notion Calendar-1.0.dmg", false), ("Figma Agent.dmg", false), ("Docker Scout.pkg", false),
+        ("Figma-124.5.dmg", true), ("Slack-4.41.105-macOS-arm64.dmg", true), ("Docker_Desktop_Installer.dmg", true),
+        ("googlechrome.dmg", true), ("Notion-3.1.0-universal.dmg", true), ("Zoom.pkg", true),
+    ])
+    func onlyAnAppsOwnInstallerIsDone(_ name: String, _ done: Bool) {
+        let apps: Set<String> = ["notion", "docker", "figma", "slack", "googlechrome", "zoom"]
+        #expect(Downloads.hints(name: name, kind: .installer, bytes: 1, siblings: [:], apps: apps).contains(.installed) == done)
     }
 }
 
@@ -389,6 +474,29 @@ final class CleanupScratch {
         s.dir("a/b")
         #expect(DuplicateFinder.normalize([s.path("a"), s.path("a/b"), s.path("missing"), "relative"]) == [s.path("a")])
     }
+
+    /// A copy made in Finder shares its storage: removing it frees nothing.
+    @Test func clonesTakeNoSpace() async throws {
+        let s = CleanupScratch()
+        s.dir("d")
+        let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try data.write(to: URL(fileURLWithPath: s.path("d/one.bin")))
+        try data.write(to: URL(fileURLWithPath: s.path("d/real.bin")))
+        try #require(clonefile(s.path("d/one.bin"), s.path("d/clone.bin"), 0) == 0)
+        for name in ["one", "real", "clone"] {
+            let fd = open(s.path("d/\(name).bin"), O_RDONLY)
+            fsync(fd)
+            close(fd)
+        }
+        let groups = CleanupLock([DuplicateGroup]())
+        _ = await DuplicateFinder.scan([s.path("d")], minBytes: 1, home: s.root, progress: { _ in }) { group in groups.update { $0.append(group) } }
+        let group = try #require(groups.value.first)
+        #expect(group.files.count == 3)
+        #expect(group.wasted == 300_000)
+        #expect(group.freed([s.path("d/clone.bin")]) == 0)
+        #expect(group.freed([s.path("d/real.bin")]) == 300_000)
+        #expect(group.freed([s.path("d/clone.bin"), s.path("d/one.bin")]) == 300_000)
+    }
 }
 
 @Suite struct LeftoverTests {
@@ -419,6 +527,9 @@ final class CleanupScratch {
         #expect(LeftoverScanner.name(of: "com.runnerx.app") == "Runnerx")
         #expect(LeftoverScanner.name(of: "com.topazlabs.Topaz-Photo") == "Topaz-Photo")
         #expect(LeftoverScanner.name(of: "app") == "App")
+        #expect(LeftoverScanner.name(of: "net.spectrasonics.V6") == "Spectrasonics")
+        #expect(LeftoverScanner.name(of: "test.hub.web") == "Hub")
+        #expect(LeftoverScanner.name(of: "com.v2.app") == "V2")
         #expect(LeftoverScanner.name(of: "com.fabfilter.Pro-Q.3") == "Pro-Q")
     }
 

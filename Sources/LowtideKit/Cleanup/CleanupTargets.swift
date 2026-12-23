@@ -11,6 +11,8 @@ public struct Reclaimable: Sendable, Identifiable, Hashable {
     public let name: String
     public let description: String
     public let path: String
+    /// What its size counts, when that isn't all of `path`.
+    public let counted: [String]
     /// `nil` until measured, or when it couldn't be.
     public var bytes: Int64?
     public let safety: Safety
@@ -21,13 +23,14 @@ public struct Reclaimable: Sendable, Identifiable, Hashable {
     /// Build folders: when the project was last worked on.
     public let lastActive: Date?
 
-    public init(id: String, group: Group, name: String, description: String, path: String, bytes: Int64? = nil,
+    public init(id: String, group: Group, name: String, description: String, path: String, counted: [String]? = nil, bytes: Int64? = nil,
                 safety: Safety, action: String, project: String? = nil, lastActive: Date? = nil) {
         self.id = id
         self.group = group
         self.name = name
         self.description = description
         self.path = path
+        self.counted = counted ?? [path]
         self.bytes = bytes
         self.safety = safety
         self.action = action
@@ -105,7 +108,7 @@ public enum CleanupTargets {
         Cache(id: "npm", group: .caches, name: "npm", description: "Cached package tarballs and metadata",
               path: ".npm/_cacache", safety: .safe, method: .tool("npm", ["cache", "clean", "--force"])),
         Cache(id: "pnpm", group: .caches, name: "pnpm store",
-              description: "Only packages no project uses are removed; the rest is shared with node_modules, so less is freed than the store's size",
+              description: "Packages no project uses",
               path: "Library/pnpm/store", safety: .safe, method: .pnpmPrune),
         Cache(id: "yarn", group: .caches, name: "Yarn", description: "Cached package archives",
               path: "Library/Caches/Yarn", safety: .safe, method: .trashContents),
@@ -115,15 +118,15 @@ public enum CleanupTargets {
               path: ".cargo/registry", safety: .safe, method: .trashContents),
         Cache(id: "cargo-git", group: .caches, name: "Cargo git checkouts", description: "Git dependencies checked out by Cargo",
               path: ".cargo/git", safety: .safe, method: .trashContents),
-        Cache(id: "go-build", group: .caches, name: "Go build cache", description: "Compiled packages; rebuilt on demand",
+        Cache(id: "go-build", group: .caches, name: "Go build cache", description: "Compiled packages",
               path: "Library/Caches/go-build", safety: .safe, method: .tool("go", ["clean", "-cache"])),
         Cache(id: "go-mod", group: .caches, name: "Go module cache",
-              description: "Downloaded modules; re-downloaded when builds need them",
+              description: "Downloaded modules",
               path: "go/pkg/mod", safety: .review, method: .tool("go", ["clean", "-modcache"])),
         Cache(id: "pip", group: .caches, name: "pip", description: "Downloaded wheels and HTTP cache",
               path: "Library/Caches/pip", safety: .safe, method: .trashContents),
         Cache(id: "uv", group: .caches, name: "uv",
-              description: "Python packages cached by uv. Virtualenvs share its files, so less may be freed than its size",
+              description: "Cached Python packages",
               path: ".cache/uv", safety: .safe, method: .tool("uv", ["cache", "clean"])),
         Cache(id: "gradle", group: .caches, name: "Gradle", description: "Dependency and build caches",
               path: ".gradle/caches", safety: .review, method: .trashContents),
@@ -140,25 +143,25 @@ public enum CleanupTargets {
         Cache(id: "deno", group: .caches, name: "Deno", description: "Remote modules and compiled code",
               path: "Library/Caches/deno", safety: .safe, method: .trashContents),
         Cache(id: "playwright", group: .caches, name: "Playwright browsers",
-              description: "Test browsers; reinstall with `playwright install`",
+              description: "Test browsers",
               path: "Library/Caches/ms-playwright", safety: .review, method: .trashContents),
         Cache(id: "puppeteer", group: .caches, name: "Puppeteer browsers", description: "Downloaded Chrome builds",
               path: ".cache/puppeteer", safety: .review, method: .trashContents),
         Cache(id: "jetbrains", group: .caches, name: "JetBrains IDEs",
-              description: "Indexes and caches; rebuilt when a project opens",
+              description: "Indexes and caches",
               path: "Library/Caches/JetBrains", safety: .safe, method: .trashContents),
-        Cache(id: "xcode-derived", group: .xcode, name: "Derived Data", description: "Build products and indexes Xcode regenerates",
+        Cache(id: "xcode-derived", group: .xcode, name: "Derived Data", description: "Build products and indexes",
               path: "Library/Developer/Xcode/DerivedData", safety: .safe, method: .trashContents),
         Cache(id: "xcode-archives", group: .xcode, name: "Archives",
-              description: "Archived app builds, including ones you may need to symbolicate",
+              description: "App builds you archived",
               path: "Library/Developer/Xcode/Archives", safety: .review, method: .trashContents),
         Cache(id: "xcode-device-support", group: .xcode, name: "Device support",
-              description: "Debug symbols per iOS version; re-copied when a device connects",
+              description: "Debug symbols per iOS version",
               path: "Library/Developer/Xcode/iOS DeviceSupport", safety: .review, method: .trashContents),
         Cache(id: "simulator-caches", group: .xcode, name: "Simulator caches", description: "Dyld and runtime caches for simulators",
               path: "Library/Developer/CoreSimulator/Caches", safety: .safe, method: .trashContents),
         Cache(id: "simulators-unavailable", group: .xcode, name: "Unavailable simulators",
-              description: "Simulators for runtimes that are no longer installed",
+              description: "Simulators without a runtime",
               path: "Library/Developer/CoreSimulator/Devices", safety: .safe,
               method: .tool("xcrun", ["simctl", "delete", "unavailable"])),
     ]
@@ -167,23 +170,35 @@ public enum CleanupTargets {
     /// not measured yet.
     public static func cachePlaces(home: String = Paths.home.path) async -> [Reclaimable] {
         await Shell.ready()
+        // The folder holds every simulator; only the ones nothing can run count.
+        let devices = CleanupFS.join(home, "Library/Developer/CoreSimulator/Devices")
+        let dead = CleanupFS.isFolder(devices) && Shell.isAvailable("xcrun")
+            ? unavailable((try? await Shell.run("xcrun", ["simctl", "list", "devices", "unavailable", "-j"], timeout: .seconds(30)))?.stdout ?? "")
+                .map { CleanupFS.join(devices, $0) }.filter(CleanupFS.isFolder) : []
         return caches.compactMap { cache in
+            if cache.id == "simulators-unavailable", dead.isEmpty { return nil }
             let path = CleanupFS.join(home, cache.path)
             guard CleanupFS.isFolder(path), cache.method.program.map(Shell.isAvailable) ?? true else { return nil }
             return Reclaimable(id: "cache:\(cache.id)", group: cache.group, name: cache.name,
-                               description: describe(cache, path: path), path: path, safety: cache.safety,
+                               description: describe(cache, path: path), path: path,
+                               counted: cache.id == "simulators-unavailable" ? dead : nil, safety: cache.safety,
                                action: cache.method.label)
         }
     }
 
-    /// The pnpm store's size counts every version folder, so say what
-    /// happens to the ones pnpm can't prune. The note leads: rows truncate.
+    /// The simulators in `simctl list devices unavailable -j`.
+    static func unavailable(_ json: String) -> [String] {
+        guard let top = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let devices = top["devices"] as? [String: [[String: Any]]] else { return [] }
+        return devices.values.flatMap(\.self).filter { $0["isAvailable"] as? Bool != true }.compactMap { $0["udid"] as? String }.sorted()
+    }
+
+    /// Store folders other pnpm versions left go to the Trash with a clean.
     static func describe(_ cache: Cache, path: String) -> String {
         guard cache.method == .pnpmPrune else { return cache.description }
         let versions = storeVersions(path)
         guard versions.count >= 2 else { return cache.description }
-        let names = versions.map(CleanupFS.name).joined(separator: ", ")
-        return "Holds \(names): pnpm prunes the folder of its own version and moves those other pnpm versions left to the Trash. \(cache.description)"
+        return "\(cache.description), and stores of other pnpm versions (\(versions.map(CleanupFS.name).joined(separator: ", ")))"
     }
 
     // MARK: Project build folders
@@ -211,11 +226,11 @@ public enum CleanupTargets {
         ArtifactRule(folder: "build", markers: ["build.gradle", "build.gradle.kts"], name: "Gradle build", description: "Gradle build output", safety: .safe),
         ArtifactRule(folder: ".gradle", markers: ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
                      name: "Gradle project cache", description: "Per-project Gradle state", safety: .safe),
-        ArtifactRule(folder: "Pods", markers: ["Podfile"], name: "CocoaPods", description: "Installed pods; restore with pod install", safety: .review),
+        ArtifactRule(folder: "Pods", markers: ["Podfile"], name: "CocoaPods", description: "Installed pods", safety: .review),
         ArtifactRule(folder: ".venv", markers: ["pyproject.toml", "requirements.txt", "setup.py", "uv.lock"], name: "Python virtualenv",
-                     description: "Installed Python packages for this project", safety: .review),
+                     description: "Installed Python packages", safety: .review),
         ArtifactRule(folder: "venv", markers: ["pyproject.toml", "requirements.txt", "setup.py"], name: "Python virtualenv",
-                     description: "Installed Python packages for this project", safety: .review),
+                     description: "Installed Python packages", safety: .review),
     ]
 
     /// Folders never worth descending into while looking for projects.
@@ -294,6 +309,37 @@ public enum CleanupTargets {
         }
         // Drop roots inside another root; the walk covers them.
         return roots.filter { root in !roots.contains { $0 != root && CleanupFS.isInside(root, $0) } }
+    }
+
+    /// Folders holding git repositories up to three levels into the Mac's
+    /// other disks. Only with Full Disk Access: without it macOS asks once
+    /// per disk.
+    public static func externalRoots(volumes: String = "/Volumes") -> [String] {
+        var roots: Set<String> = []
+        for volume in CleanupFS.names(volumes) where !volume.hasPrefix(".") {
+            let top = CleanupFS.join(volumes, volume)
+            guard CleanupFS.isDir(top), isLocal(top) else { continue }
+            var level = [top]
+            for _ in 0..<3 {
+                var next: [String] = []
+                for dir in level {
+                    let folders = CleanupFS.names(dir).filter { !$0.hasPrefix(".") && !skip.contains($0) }
+                        .map { CleanupFS.join(dir, $0) }.filter { CleanupFS.isDir($0) && !FolderScan.isPackage($0) }
+                    if dir != top, folders.contains(where: { CleanupFS.exists(CleanupFS.join($0, ".git")) }) {
+                        roots.insert(dir)
+                    } else if folders.count < 400 {
+                        next += folders
+                    }
+                }
+                level = next
+            }
+        }
+        return roots.sorted()
+    }
+
+    private static func isLocal(_ path: String) -> Bool {
+        var fs = statfs()
+        return statfs(path, &fs) == 0 && fs.f_flags & UInt32(MNT_LOCAL) != 0 && fs.f_flags & UInt32(MNT_RDONLY) == 0
     }
 
     /// A path as the disk spells its last part: on a case-insensitive
@@ -394,15 +440,15 @@ public enum CleanupTargets {
     }
 
     /// Re-checks the rule at removal time: only a real, unlinked build folder
-    /// you own, inside a project in HOME, next to its marker file. (A linked
-    /// HOME is fine: the rule compares the resolved spellings.)
+    /// you own, inside a project in HOME or on another disk, next to its
+    /// marker file. (A linked HOME is fine: the rule compares the resolved
+    /// spellings.)
     static func validArtifact(_ path: String, home: String) -> String? {
         guard path.hasPrefix("/"), let info = CleanupFS.info(path), (info.st_mode & S_IFMT) == S_IFDIR,
               info.st_uid == CleanupFS.uid,
               let real = CleanupFS.realPath(path), let realParent = CleanupFS.realPath(CleanupFS.parent(path)),
               real == CleanupFS.join(realParent, CleanupFS.name(path)),
-              let realHome = CleanupFS.realPath(home), CleanupFS.isInside(real, realHome),
-              real.dropFirst(realHome.count).split(separator: "/").count >= 2,
+              let realHome = CleanupFS.realPath(home), FolderScan.allowedPlace(real, home: realHome),
               artifactRule(path) != nil else { return nil }
         return real
     }
