@@ -18,6 +18,10 @@ public struct VoiceStatus: Equatable, Sendable, Encodable {
     public var modelState: ModelState = .unknown
     public var modelMessage = ""
     public var download: Download?
+    /// The microphone last used, and whether it stood in for the picked one.
+    /// Not in the report: people name them after themselves.
+    public var microphone: String?
+    public var standsIn = false
 
     public struct Download: Equatable, Sendable, Encodable {
         public var model: String
@@ -48,6 +52,9 @@ public struct VoiceStatus: Equatable, Sendable, Encodable {
         case .download(let model, let progress, let done, let error):
             // Finished, or cancelled (an empty error): nothing to show.
             download = done || error == "" ? nil : Download(model: model, progress: progress, error: error)
+        case .microphone(let name, let standsIn):
+            microphone = name
+            self.standsIn = standsIn
         case .access(let shortcut, let polish, let fn):
             shortcutAccess = shortcut
             if let polish { polishAvailable = polish }

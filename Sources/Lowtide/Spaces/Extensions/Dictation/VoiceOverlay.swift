@@ -7,39 +7,52 @@ import SwiftUI
 /// takes focus (the text has to land in the app you were in) and lets
 /// clicks through, except while an error offers a way out.
 ///
-/// The panel is a fixed transparent frame big enough for every state; the
-/// view draws and animates the capsule inside it. The panel comes in when a
-/// take starts and goes once the view's exit has played.
+/// The panel is a transparent frame with room for what's about to show; the
+/// view draws and animates the capsule inside it, standing on its bottom
+/// edge, so a bigger frame never moves anything. It comes in when a take
+/// starts and goes once the view's exit has played.
 final class VoiceOverlay {
     static let shared = VoiceOverlay()
 
-    /// Room for the widest capsule, the words above it and their shadows.
-    static let size = CGSize(width: 440, height: 160)
-    /// The frame's bottom edge above the Dock; the view leaves 20 pt under
-    /// the capsule, so it floats 36 pt up.
-    static let lift: CGFloat = 16
-
-    let model = HUDModel()
+    let model: HUDModel
     private var panel: HUDPanel?
     private var watchdog: DispatchWorkItem?
+    /// The screen the take started on, by its visible frame.
+    private var screen = CGRect.zero
+    private var screens: NSObjectProtocol?
+
+    private init() {
+        model = HUDModel(present: { VoiceOverlay.shared.present(clickable: $0) }, gone: { VoiceOverlay.shared.finished() })
+    }
 
     /// Made on first show, not at launch: SwiftUI doesn't present the main
     /// window at launch when the app already has one, even a hidden panel.
     private func makePanel() -> HUDPanel {
         if let panel { return panel }
-        let panel = HUDPanel(contentRect: CGRect(origin: .zero, size: Self.size))
+        let panel = HUDPanel(contentRect: .zero)
         let host = HUDHostingView(rootView: HUDView(model: model))
         host.sizingOptions = []
         host.safeAreaRegions = []
-        host.frame = CGRect(origin: .zero, size: Self.size)
         panel.contentView = host
         self.panel = panel
+        // A display came or went, or the Dock moved: back to a place in view.
+        screens = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, panel.isVisible else { return }
+                self.screen = Self.current
+                self.fit(self.model.room(on: self.screen.width))
+            }
+        }
         return panel
     }
 
     func remove() {
         panel?.orderOut(nil)
         panel = nil
+        screens.map(NotificationCenter.default.removeObserver)
+        screens = nil
         model.reset()
     }
 
@@ -88,7 +101,8 @@ final class VoiceOverlay {
         panel.collectionBehavior = []
         panel.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary,
                                     .ignoresCycle]
-        if !panel.isVisible || !here { place(panel) }
+        if !panel.isVisible || !here { screen = Self.current }
+        fit(model.room(on: screen.width))
         panel.appearance = NSAppearance(named: ThemeStore.shared.systemDark ? .darkAqua : .aqua)
         panel.ignoresMouseEvents = !clickable
         panel.orderFrontRegardless()
@@ -106,13 +120,24 @@ final class VoiceOverlay {
         model.animating = false
     }
 
-    /// Centred at the bottom of the screen under the pointer.
-    private func place(_ panel: NSPanel) {
+    /// Around what's about to show. Not smaller while it's up: the state
+    /// before may still be on its way out.
+    private func fit(_ room: (plate: CGSize, words: CGSize)) {
+        guard let panel else { return }
+        var frame = HUDPlate.panel(plate: room.plate, words: room.words, on: screen)
+        if panel.isVisible, screen.contains(panel.frame), frame.width < panel.frame.width || frame.height < panel.frame.height {
+            frame = HUDPlate.panel(plate: room.plate, words: room.words, on: screen).union(
+                CGRect(x: screen.midX - panel.frame.width / 2, y: frame.minY, width: panel.frame.width, height: panel.frame.height))
+        }
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    /// The visible frame of the screen you're typing on, not the one the
+    /// pointer was left on.
+    private static var current: CGRect {
         let pointer = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return }
-        let origin = CGPoint(x: (visible.minX + (visible.width - Self.size.width) / 2).rounded(), y: visible.minY + Self.lift)
-        panel.setFrame(CGRect(origin: origin, size: Self.size), display: true)
+        let screen = NSScreen.main ?? NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.screens.first
+        return screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 720)
     }
 }
 
@@ -152,6 +177,15 @@ final class HUDModel {
     private(set) var shown = VoiceState.idle
     /// The frame loop runs while the panel is up.
     var animating = false
+    /// Something is about to show (clickable, when an error offers a way
+    /// out), and its exit has played.
+    @ObservationIgnored private let present: (Bool) -> Void
+    @ObservationIgnored private let gone: () -> Void
+
+    init(present: @escaping (Bool) -> Void = { _ in }, gone: @escaping () -> Void = {}) {
+        self.present = present
+        self.gone = gone
+    }
 
     @ObservationIgnored private var shownSince = Date()
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -162,6 +196,11 @@ final class HUDModel {
     @ObservationIgnored private var onScreen = false
     /// A label fading out keeps its words until it's gone.
     @ObservationIgnored private(set) var lastLabel: HUDLabel?
+    @ObservationIgnored private var labelSize = CGSize.zero
+    @ObservationIgnored private var words = HUDWords()
+    /// Something to know about this take, until there are words.
+    @ObservationIgnored private var note: String?
+    @ObservationIgnored private var noteWidth = 0.0
 
     func reset() {
         pending?.cancel()
@@ -170,6 +209,28 @@ final class HUDModel {
         onScreen = false
         motion = HUDMotion()
         filament = Filament()
+        words = HUDWords()
+        note = nil
+    }
+
+    /// The words heard so far; "" for a new take.
+    func hear(_ text: String) {
+        if text.isEmpty { words = HUDWords() } else {
+            words.hear(text, room: HUDText.wordsRoom, space: HUDText.space, measure: HUDText.wordWidth)
+        }
+    }
+
+    func say(_ note: String?) {
+        self.note = note
+        noteWidth = note.map(HUDText.wordWidth) ?? 0
+    }
+
+    /// The space the shown state needs on a screen this wide.
+    func room(on width: Double) -> (plate: CGSize, words: CGSize) {
+        if let label = HUDLabel.of(shown) { labelSize = HUDText.size(label, room: HUDPlate.labelRoom(screen: width)) }
+        let plate = HUDPlate.size(shown.phase, label: HUDLabel.of(shown), labelSize: labelSize, right: HUDPlate.queue)
+        return (plate ?? .zero, CGSize(width: HUDText.wordsRoom + 2 * HUDText.wordsInset.width,
+                                       height: Double(HUDWords.rows) * HUDWords.lineHeight + 2 * HUDText.wordsInset.height))
     }
 
     /// Holds each phase for its minimum; a new take cuts in at once.
@@ -185,7 +246,8 @@ final class HUDModel {
         }
     }
 
-    private func apply(_ next: VoiceState) {
+    /// Shows it now, whatever is up.
+    func apply(_ next: VoiceState) {
         if next.phase != shown.phase { shownSince = Date() }
         shown = next
         if let label = HUDLabel.of(next) { lastLabel = label }
@@ -199,20 +261,18 @@ final class HUDModel {
                 lastFrame = nil
             }
             animating = true
-            VoiceOverlay.shared.present(clickable: next.phase == .error && next.action != nil)
+            present(next.phase == .error && next.action != nil)
         }
     }
 
     /// One frame at `date`: aims the springs at the shown state and steps
     /// them and the filament. Each date is stepped once, however often the
     /// view asks.
-    func frame(at date: Date, words: String, level: Double, reduced: Bool) -> HUDFrame {
+    func frame(at date: Date, level: Double, reduced: Bool) -> HUDFrame {
         let label = HUDLabel.of(shown)
-        let drawn = label ?? lastLabel
         let live = shown.phase.isLive
-        let right = shown.queued > 0 && live ? HUDPlate.queue : 0
-        let showWords = live && !words.isEmpty
-        let preview = HUDText.preview(words)
+        let queued = live ? shown.queued : 0
+        let right = queued > 0 ? HUDPlate.queue : 0
         if lastFrame != date {
             let dt = min(lastFrame.map { date.timeIntervalSince($0) } ?? 0, 1.0 / 30)
             lastFrame = date
@@ -220,61 +280,63 @@ final class HUDModel {
             filament.live = shown.phase == .recording
             filament.input = level
             filament.advance(dt)
+            words.step(dt, reduced: reduced)
             motion.aim(shown.phase, labelled: label != nil,
-                       width: HUDPlate.width(shown.phase, label: label,
-                                                 labelWidth: label.map(HUDText.labelWidth) ?? 0, right: right),
-                       words: showWords)
-            motion.step(dt, reduced: reduced, labelled: label != nil, previewSize: (preview.width + 28, preview.height + 18))
+                       size: HUDPlate.size(shown.phase, label: label, labelSize: labelSize, right: right),
+                       words: live && (!words.isEmpty || (note != nil && shown.phase == .recording)))
+            motion.step(dt, reduced: reduced, labelled: label != nil,
+                        previewSize: ((words.isEmpty ? noteWidth : words.width) + 2 * HUDText.wordsInset.width,
+                                      words.height + 2 * HUDText.wordsInset.height))
             if shown.phase == .idle && onScreen && motion.gone {
                 onScreen = false
-                DispatchQueue.main.async { VoiceOverlay.shared.finished() }
+                DispatchQueue.main.async { self.gone() }
             }
         }
-        return HUDFrame(motion: motion, filament: filament, label: drawn, right: right,
-                            time: date.timeIntervalSinceReferenceDate, wordsFull: preview.full)
+        return HUDFrame(phase: shown.phase, motion: motion, filament: filament, label: label ?? lastLabel,
+                        labelSize: labelSize, action: shown.phase == .error ? shown.action : nil, queued: queued, right: right,
+                        words: words, note: note, time: date.timeIntervalSinceReferenceDate)
     }
 }
 
 /// A frame's values, handed to the view.
 struct HUDFrame {
+    let phase: VoicePhase
     let motion: HUDMotion
     let filament: Filament
     let label: HUDLabel?
+    let labelSize: CGSize
+    /// Offered by an error: the plate is a button.
+    let action: VoiceAction?
+    let queued: Int
     let right: Double
+    let words: HUDWords
+    let note: String?
     let time: Double
-    let wordsFull: Bool
 }
 
 /// Sizes of the overlay's words, measured with the fonts it draws them in.
 enum HUDText {
-    static let labelFont = NSFont.systemFont(ofSize: TextSize.xs.rawValue, weight: .medium)
-    static let wordsFont = NSFont.systemFont(ofSize: TextSize.sm.rawValue)
-    static let lineHeight: CGFloat = 18
-    static let wordsWidth: CGFloat = 300
+    static let wordsRoom = 320.0
+    static let wordsInset = CGSize(width: 14, height: 9)
+    static let wordsRadius: CGFloat = 14
+    private static let wordsFont = NSFont.systemFont(ofSize: TextSize.sm.rawValue)
+    static let space = wordWidth(" ")
+    private static var widths: [String: Double] = [:]
 
-    private static func width(_ text: String, _ font: NSFont) -> Double {
-        ceil(Double((text as NSString).size(withAttributes: [.font: font]).width))
+    /// Every preview re-reads the whole take: each word is measured once.
+    static func wordWidth(_ word: String) -> Double {
+        if let width = widths[word] { return width }
+        if widths.count > 2000 { widths = [:] }
+        let width = Double((word as NSString).size(withAttributes: [.font: wordsFont]).width)
+        widths[word] = width
+        return width
     }
 
-    /// The label's width: its words, and the action's chip after them.
-    static func labelWidth(_ label: HUDLabel) -> Double {
-        let text = width(label.text, labelFont)
-        guard let action = label.action else { return text }
-        return text + 8 + width(action.title, labelFont) + 16
-    }
-
-    /// The words' box: two lines at most, the newest at the bottom; `full`
-    /// once older lines go off the top.
-    static func preview(_ words: String) -> (width: Double, height: Double, full: Bool) {
-        guard !words.isEmpty else { return (92, 18, false) }
-        let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = lineHeight
-        style.maximumLineHeight = lineHeight
-        let box = (words as NSString).boundingRect(
-            with: CGSize(width: wordsWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin],
-            attributes: [.font: wordsFont, .paragraphStyle: style])
-        let lines = max(1, Int((box.height / lineHeight).rounded()))
-        return (min(Double(wordsWidth), ceil(Double(box.width))), Double(min(lines, 2)) * Double(lineHeight), lines > 2)
+    /// A label's size when it can be `room` wide at most, taken from the
+    /// view that draws it.
+    static func size(_ label: HUDLabel, room: Double) -> CGSize {
+        let size = NSHostingController(rootView: HUDLabelView(label: label, palette: .dark))
+            .sizeThatFits(in: CGSize(width: room, height: .greatestFiniteMagnitude))
+        return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
 }

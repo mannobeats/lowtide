@@ -3,7 +3,7 @@ import LowtideKit
 import SwiftUI
 
 /// Dictation: hold (or tap) a shortcut, speak, and the words are typed into
-/// the app you're in, recognised on this Mac. The `lowtide-voice` helper owns
+/// the app you're in, recognized on this Mac. The `lowtide-voice` helper owns
 /// the shortcut, the microphone, the models and the typing; this side keeps
 /// it running with the page's settings, relays what it says to the overlay
 /// and the page, keeps history and stats, and moves models to the Trash. No
@@ -162,13 +162,13 @@ final class Dictation {
         status.stopped()
         Log.voice.error("helper ended with \(code, privacy: .public)")
         // Mid-dictation, say so; otherwise just reset the overlay.
-        setState(busy ? VoiceState(phase: .error, message: "Dictation stopped unexpectedly. It's starting again.",
+        setState(busy ? VoiceState(phase: .error, message: "Dictation stopped. Starting again…",
                                    kind: "helper") : .idle)
         guard enabled else { return }
         let (wait, slow) = restarts.next()
         if slow {
             status.modelState = .error
-            status.modelMessage = "Dictation stopped unexpectedly. Trying again in a minute."
+            status.modelMessage = "Dictation keeps stopping. Trying again in a minute."
         }
         restartTask?.cancel()
         restartTask = Task {
@@ -195,6 +195,7 @@ final class Dictation {
             level.value = value
         case .preview(let text):
             preview = text
+            VoiceOverlay.shared.model.hear(text)
         case .result(let result):
             resulted = true
             if !result.text.isEmpty { last = result.text }
@@ -215,6 +216,11 @@ final class Dictation {
             flashSaved()
         case .devices(let list):
             devices = list
+        case .microphone(let name, let standsIn):
+            // Said once, not on every take.
+            let news = standsIn && (name != status.microphone || !status.standsIn)
+            status.apply(message)
+            VoiceOverlay.shared.model.say(news ? "Using \(name)" : nil)
         default:
             status.apply(message)
         }
@@ -226,8 +232,12 @@ final class Dictation {
         turn += 1
         let mine = turn
         // A new take starts with no words.
-        if next.phase == .listening || (next.phase == .recording && state.phase != .recording) { preview = "" }
+        if next.phase == .listening || (next.phase == .recording && state.phase != .recording) {
+            preview = ""
+            VoiceOverlay.shared.model.hear("")
+        }
         if next.phase != .recording { level.value = 0 }
+        if !next.phase.isLive, next.phase != .listening { VoiceOverlay.shared.model.say(nil) }
         state = next
         status.phase = next.phase
         status.message = next.message

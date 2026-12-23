@@ -16,20 +16,20 @@ public struct VoiceModelInfo: Identifiable, Hashable, Sendable {
 
     public static let all: [VoiceModelInfo] = [
         VoiceModelInfo(id: "parakeet-v3", name: "Parakeet v3", family: .parakeet, sizeMB: 480,
-                       languages: "25 European languages",
-                       note: "Fast and accurate, on the Neural Engine. The proven choice."),
+                       languages: "25 languages",
+                       note: "Fast and accurate, suits most people"),
         VoiceModelInfo(id: "parakeet-ultra", name: "Parakeet Ultra", family: .parakeet, sizeMB: 630,
-                       languages: "25 European languages",
-                       note: "The most accurate Parakeet, at the same speed."),
+                       languages: "25 languages",
+                       note: "More accurate, as fast"),
         VoiceModelInfo(id: "phonon-2", name: "Phonon-2", family: .phonon, sizeMB: 346,
                        languages: "English",
-                       note: "Parakeet distilled for English: about twice as fast, a quarter smaller."),
+                       note: "Smallest, and twice as fast"),
         VoiceModelInfo(id: "qwen3-0.6b", name: "Qwen3-ASR 0.6B", family: .qwen, sizeMB: 1010,
-                       languages: "30 languages and 22 dialects",
-                       note: "Strong in every language, on the GPU. Uses your words as hints."),
+                       languages: "30 languages",
+                       note: "Listens for your names and jargon"),
         VoiceModelInfo(id: "qwen3-1.7b", name: "Qwen3-ASR 1.7B", family: .qwen, sizeMB: 2040,
-                       languages: "30 languages and 22 dialects",
-                       note: "The most accurate overall; slower, and needs about 2.5 GB of memory."),
+                       languages: "30 languages",
+                       note: "Most accurate, slower, uses 2.5 GB of memory"),
     ]
 
     public static func named(_ id: String) -> VoiceModelInfo? { all.first { $0.id == id } }

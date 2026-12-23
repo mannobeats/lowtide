@@ -265,14 +265,60 @@ import Testing
         #expect(HUDLabel.of(VoiceState(phase: .recording)) == nil)
     }
 
-    @Test func plateSizesFollowThePhase() {
-        #expect(HUDPlate.width(.recording, label: nil, labelWidth: 0, right: 22) == 146)
-        #expect(HUDPlate.width(.transcribing, label: nil, labelWidth: 0, right: 0) == 80)
-        #expect(HUDPlate.width(.idle, label: nil, labelWidth: 0, right: 0) == nil)
+    @Test func plateTakesTheSizeOfItsWords() {
+        #expect(HUDPlate.size(.recording, label: nil, labelSize: .zero, right: 22) == CGSize(width: 170, height: 38))
+        #expect(HUDPlate.size(.transcribing, label: nil, labelSize: .zero, right: 0) == CGSize(width: 84, height: 32))
+        #expect(HUDPlate.size(.idle, label: nil, labelSize: .zero, right: 0) == nil)
         let label = HUDLabel(glyph: .alert, quiet: false, text: "x", action: .openSettings)
-        #expect(HUDPlate.width(.error, label: label, labelWidth: 1000, right: 0) == HUDPlate.maxWidth)
+        // It used to stop at 400 pt and cut what didn't fit.
+        for size in [CGSize(width: 80, height: 20), CGSize(width: 395, height: 15), CGSize(width: 395, height: 90)] {
+            let plate = HUDPlate.size(.error, label: label, labelSize: size, right: 0)!
+            #expect(plate.width >= size.width + HUDPlate.labelX && plate.height >= size.height && plate.height >= 32)
+        }
         #expect(HUDPlate.delay(showing: .recording, over: .error, elapsed: 0) == 0)
         #expect(HUDPlate.delay(showing: .idle, over: .error, elapsed: 1) == 1.6000000000000001)
+    }
+
+    @Test func panelHoldsThePlateAndStaysOnItsScreen() {
+        // A laptop with the Dock up, a display to its left, a narrow one.
+        for screen in [CGRect(x: 0, y: 80, width: 1512, height: 870), CGRect(x: -1080, y: 300, width: 1080, height: 1895),
+                       CGRect(x: 1512, y: 0, width: 320, height: 480)] {
+            let room = HUDPlate.labelRoom(screen: screen.width)
+            let label = HUDLabel(glyph: .alert, quiet: false, text: "x", action: nil)
+            let plate = HUDPlate.size(.error, label: label, labelSize: CGSize(width: room, height: 200), right: 0)!
+            let panel = HUDPlate.panel(plate: plate, words: CGSize(width: 200, height: 54), on: screen)
+            #expect(screen.contains(panel))
+            #expect(panel.width >= plate.width && panel.height >= plate.height + 54)
+            #expect(abs(panel.midX - screen.midX) <= 1)
+        }
+    }
+
+    /// 10 pt a character, 3 a space, 100 a line.
+    private func hear(_ words: inout HUDWords, _ text: String) {
+        words.hear(text, room: 100, space: 3) { Double($0.count) * 10 }
+    }
+
+    @Test func previewWordsHoldStillAsMoreCome() {
+        var words = HUDWords()
+        hear(&words, "one two")
+        #expect(words.lines == [.init(id: 0, settled: "", fresh: "one two")] && words.scroll.x == 0)
+        hear(&words, "one two three four")
+        #expect(words.lines == [.init(id: 0, settled: "one two", fresh: ""), .init(id: 1, settled: "", fresh: "three four")])
+        // The first line starts where it was and slides up.
+        #expect(words.scroll.x == HUDWords.lineHeight && words.fresh.x == 0 && words.width == 93)
+        for _ in 0..<90 { words.step(1.0 / 60, reduced: false) }
+        #expect(abs(words.scroll.x) < 0.01 && words.fresh.x > 0.99)
+        // A shorter reading keeps the box.
+        hear(&words, "one")
+        #expect(words.width == 93 && words.height == 36)
+    }
+
+    @Test func aLongTakesPreviewGoesOnFromWhatWasShown() {
+        let shown = "it began here and then we went on".split(separator: " ").map(String.init)
+        #expect(HUDWords.joined(shown, "… re and then we went on, to the sea").joined(separator: " ")
+            == "it began here and then we went on, to the sea")
+        #expect(HUDWords.joined([], "… a b") == ["…", "a", "b"])
+        #expect(HUDWords.joined(shown, "… nothing like any of that at all").first == "…")
     }
 
     @Test func springsSettleTheSameAtAnyFrameRate() {
@@ -306,10 +352,10 @@ import Testing
 
     @Test func motionComesInAndGoes() {
         var motion = HUDMotion()
-        motion.aim(.recording, labelled: false, width: 124, words: false)
+        motion.aim(.recording, labelled: false, size: CGSize(width: 124, height: 32), words: false)
         for _ in 0..<60 { motion.step(1.0 / 60, reduced: false, labelled: false, previewSize: (120, 36)) }
         #expect(motion.opacity.x > 0.99 && abs(motion.width.x - 124) < 0.5)
-        motion.aim(.idle, labelled: false, width: nil, words: false)
+        motion.aim(.idle, labelled: false, size: nil, words: false)
         for _ in 0..<90 { motion.step(1.0 / 60, reduced: true, labelled: false, previewSize: (120, 36)) }
         #expect(motion.gone && motion.width.x == 124)
     }
