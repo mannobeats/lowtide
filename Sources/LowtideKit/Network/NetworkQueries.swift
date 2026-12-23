@@ -38,6 +38,13 @@ extension NetworkEngine {
             remotePorts[id, default: []].append(conn.socket.remotePort)
         }
         let home = Paths.home.path
+        var opens: [String: [(host: String, times: [Millis])]] = [:]
+        var slack: [String: Millis] = [:]
+        for (key, open) in state.opens {
+            guard let id = pidGroup[key.pid] else { continue }
+            opens[id, default: []].append((state.hosts[key.remote] ?? key.remote, open.times))
+            slack[id] = max(slack[id] ?? 0, open.slack)
+        }
         var rows: [NetApp] = []
         for id in order {
             guard var row = groups[id], row.bytesIn + row.bytesOut > 0 || row.conns > 0 || !row.listens.isEmpty else { continue }
@@ -45,12 +52,10 @@ extension NetworkEngine {
             row.listens = Array(Set(row.listens)).sorted()
             row.recentBytes = state.window[id]?.reduce(0) { $0 + $1.bytes } ?? 0
             if state.selfID != id {
-                let opens = state.opens.filter { row.pids.contains($0.key.pid) }
-                    .sorted { $0.key.remote < $1.key.remote }
-                    .map { (host: state.hosts[$0.key.remote] ?? $0.key.remote, times: $0.value) }
                 (row.score, row.reasons) = ThreatScore.score(.init(
                     signature: row.signature, path: row.path, listens: row.listens, bytesOut: row.bytesOut, bytesIn: row.bytesIn,
-                    hosts: row.hosts, remotePorts: remotePorts[id] ?? [], opens: opens, home: home))
+                    hosts: row.hosts, remotePorts: remotePorts[id] ?? [],
+                    opens: (opens[id] ?? []).sorted { $0.host < $1.host }, slack: slack[id] ?? 0, home: home))
             }
             rows.append(row)
         }
@@ -176,13 +181,18 @@ extension NetworkEngine {
                 let mine = frame.edges.filter { $0.app == name }
                 return TimelinePoint(t: frame.t, rateIn: mine.reduce(0) { $0 + $1.rateIn }, rateOut: mine.reduce(0) { $0 + $1.rateOut })
             }
-            let intervals = state.opens.filter { app.pids.contains($0.key.pid) }.flatMap { _, opens in
-                zip(opens.dropFirst(), opens).map { Double($0 - $1) / 1000 }
+            let opens = state.opens.filter { app.pids.contains($0.key.pid) }.sorted { $0.key.remote < $1.key.remote }
+            let intervals = opens.flatMap { _, open in zip(open.times.dropFirst(), open.times).map { Double($0 - $1) / 1000 } }
+            var beat: (host: String, seconds: Int)?
+            for (key, open) in opens where beat == nil {
+                if let seconds = ThreatScore.beaconInterval(open.times, slack: open.slack) {
+                    beat = (state.hosts[key.remote] ?? key.remote, seconds)
+                }
             }
             return NetDossier(
                 app: app, processes: [],
                 hosts: Array(hosts.values.sorted { ($0.rateIn + $0.rateOut, $0.bytesIn + $0.bytesOut) > ($1.rateIn + $1.rateOut, $1.bytesIn + $1.bytesOut) }.prefix(60)),
-                history: history, intervals: intervals, firstSeen: state.baseline.firstSeen(name),
+                history: history, intervals: intervals, beat: beat, firstSeen: state.baseline.firstSeen(name),
                 countriesKnown: state.baseline.knownCountries(name), usualOut: state.baseline.usualOut(name),
                 events: state.events.filter { $0.app == name })
         }

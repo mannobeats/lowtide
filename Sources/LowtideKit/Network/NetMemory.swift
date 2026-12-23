@@ -41,6 +41,16 @@ struct Baseline {
         loaded = true
         memory = stored ?? Memory()
         if memory.created == 0 { memory.created = now }
+        // System extensions were remembered under their bundle ids; they go by
+        // their app's name now, and that isn't a new app.
+        for (id, known) in memory.apps where id.hasSuffix("network-extension") {
+            let name = ProgramNames.title(id)
+            memory.apps[id] = nil
+            var merged = memory.apps[name] ?? known
+            merged.countries.formUnion(known.countries)
+            merged.firstSeen = min(merged.firstSeen, known.firstSeen)
+            memory.apps[name] = merged
+        }
         // A memory still inside its first ten minutes keeps learning.
         learningUntil = memory.created + Self.learningMs
         minuteStart = now

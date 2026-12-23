@@ -36,13 +36,18 @@ final class ProtectionModel {
     enum SecretsView: String, Hashable { case exposed, decoys }
     /// Which view the Secrets page shows (Overview opens either).
     var secretsView: SecretsView = .exposed
+    /// An app the permission map should open on (its key).
+    var permissionFocus: String?
 
     // MARK: Decoys
 
     private(set) var decoys: Decoys.Status?
     var decoyBusy = false
 
-    func reloadDecoys() async { decoys = await DecoyWatch.shared.status(errors: decoys?.errors ?? []) }
+    func reloadDecoys() async {
+        let now = await DecoyWatch.shared.status(errors: decoys?.errors ?? [])
+        if now != decoys { decoys = now }
+    }
 
     /// The watcher saw a change (a trip, a decoy someone replaced).
     func apply(_ status: Decoys.Status) {
@@ -170,11 +175,13 @@ final class ProtectionModel {
     /// The last scan asked System Events for the Open at Login list.
     private var permissionsFull = false
 
-    /// Rescans unless the map is fresh. `full` includes Open at Login (the
-    /// first time, macOS asks to let Lowtide read it).
-    func loadPermissions(force: Bool = false, full: Bool = true) async {
-        if !force, let permissions, permissionsFull || !full, Date.now.timeIntervalSince(permissions.scannedAt) < 300 { return }
+    /// Rescans unless the map is newer than `age`. `full` includes Open at
+    /// Login (the first time, macOS asks to let Lowtide read it); once read,
+    /// every later scan keeps it, so the counts don't come and go.
+    func loadPermissions(force: Bool = false, full: Bool = true, age: TimeInterval = 300) async {
+        if !force, let permissions, permissionsFull || !full, Date.now.timeIntervalSince(permissions.scannedAt) < age { return }
         guard !permissionsLoading else { return }
+        let full = full || permissionsFull
         permissionsLoading = true
         // The first map comes without Open at Login (System Events can take
         // seconds, or wait on its permission prompt): show it, then add those.
@@ -199,7 +206,9 @@ final class ProtectionModel {
 
     func reloadNetwork() async {
         guard let source = ThreatSources.network else { return }
-        network = await source()
+        let now = await source()
+        guard now != network else { return }
+        network = now
         updateBadges()
     }
 
@@ -207,7 +216,29 @@ final class ProtectionModel {
 
     /// What Protection itself found on the Mac.
     var local: [ThreatFinding] {
-        ThreatFinding.local(runs: RunsStore.shared.runs, decoys: decoys, exposure: exposure, permissions: permissions)
+        ThreatFinding.local(runs: RunsStore.shared.runs, decoys: decoys, exposure: exposure, permissions: permissions,
+                            reviewed: RunsStore.shared.reviewed)
+    }
+
+    /// Everything that needs the person, worst first. The overview, the
+    /// sidebar's badges, each page's header and Home all count from this.
+    var needs: [ThreatFinding] {
+        (local + flaggedApps).sorted { $0.severity > $1.severity }
+    }
+
+    /// Opens a finding where it can be dealt with.
+    func open(_ finding: ThreatFinding) {
+        switch finding.kind {
+        case .install:
+            RunsStore.shared.focus = finding.runID
+            AppModel.shared.show(.installWatch)
+        case .decoy: openSecrets(.decoys)
+        case .secret: openSecrets(.exposed)
+        case .startup:
+            permissionFocus = finding.id.hasPrefix("startup:") ? String(finding.id.dropFirst(8)) : nil
+            AppModel.shared.show(.permissions)
+        case .app, .event, .domain: AppModel.shared.show(.threats)
+        }
     }
 
     // MARK: Alerts
@@ -232,7 +263,9 @@ final class ProtectionModel {
 
     func open(_ alert: ProtectionAlert) {
         switch alert.kind {
-        case .tripwire: AppModel.shared.show(.installWatch)
+        case .tripwire:
+            RunsStore.shared.focus = alert.runID
+            AppModel.shared.show(.installWatch)
         case .decoy: openSecrets(.decoys)
         case .exposure: openSecrets(.exposed)
         }
@@ -245,31 +278,30 @@ final class ProtectionModel {
 
     // MARK: The summary
 
-    static let day: TimeInterval = 86_400
+    private func count(_ kind: ThreatFinding.Kind) -> Int { local.count { $0.kind == kind } }
 
-    var installAlerts: Int {
-        let since = UInt64((Date.now.timeIntervalSince1970 - Self.day) * 1000)
-        return RunsStore.shared.installs.filter { $0.verdict == .alert && $0.started >= since }.count
-    }
-
-    var decoyReads: Int { decoys?.reads(since: UInt64((Date.now.timeIntervalSince1970 - Self.day) * 1000)) ?? 0 }
+    /// Flagged installs of the last week nobody has reviewed.
+    var installAlerts: Int { RunsStore.shared.runs.count(where: RunsStore.shared.needsLook) }
+    /// Decoys something read in the last week.
+    var decoyReads: Int { count(.decoy) }
 
     var activeSecrets: [ExposureFinding] { (exposure?.findings ?? []).filter { !$0.ignored } }
-    var criticalSecrets: Int { activeSecrets.filter { $0.severity == .critical }.count }
+    var criticalSecrets: Int { activeSecrets.count { $0.severity == .critical } }
 
-    /// Threats that need a look: flagged apps. What Protection finds on the
-    /// Mac is badged where it is dealt with (Secrets, Install watch), never twice.
-    var threatCount: Int { flaggedApps.count }
-
+    /// Each badge counts what is dealt with on that page, so together they
+    /// add up to the overview's number.
     func updateBadges() {
         let badges = SidebarBadges.shared
-        set(badges, .threats, threatCount)
+        set(badges, .threats, flaggedApps.count)
         set(badges, .secrets, criticalSecrets + decoyReads)
         set(badges, .installWatch, installAlerts)
+        set(badges, .permissions, permissions?.broken ?? 0)
     }
 
     private func set(_ badges: SidebarBadges, _ page: Page, _ count: Int) {
-        badges.counts[page] = count > 0 ? count : nil
+        let shown = count > 0 ? count : nil
+        guard badges.counts[page] != shown else { return }
+        badges.counts[page] = shown
         if count > 0 { badges.warning.insert(page) } else { badges.warning.remove(page) }
     }
 
@@ -286,11 +318,11 @@ final class ProtectionModel {
         var items: [Attention] = []
         let plural = LowtideFormat.count
         if installAlerts > 0 {
-            items.append(Attention(id: "installs", text: "\(plural(installAlerts, "install", nil)) need a look", tone: .bad,
+            items.append(Attention(id: "installs", text: installAlerts == 1 ? "An install needs a look" : "\(installAlerts) installs need a look", tone: .bad,
                                    page: .installWatch))
         }
         if decoyReads > 0 {
-            items.append(Attention(id: "decoys", text: decoyReads == 1 ? "A decoy key was read" : "Decoy keys were read \(decoyReads) times",
+            items.append(Attention(id: "decoys", text: decoyReads == 1 ? "A decoy key was read" : "\(decoyReads) decoy keys were read",
                                    tone: .bad, page: .secrets))
         }
         if criticalSecrets > 0 {
@@ -312,7 +344,7 @@ final class ProtectionModel {
     var headline: (text: String, tone: Tone) {
         let items = attention
         if items.isEmpty { return ("Protection: nothing needs you", .ok) }
-        return (items.count == 1 ? items[0].text : "\(items.count) things in Protection need you",
+        return (items.count == 1 ? items[0].text : "\(needs.count) things in Protection need you",
                 items.contains { $0.tone == .bad } ? .bad : .warn)
     }
 }

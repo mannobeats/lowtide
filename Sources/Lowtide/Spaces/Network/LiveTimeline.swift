@@ -1,9 +1,10 @@
 import LowtideKit
 import SwiftUI
 
-/// The last hour along the bottom of the map: traffic as a trace, events
-/// as markers. Drag across it to replay the map at that moment; click a
-/// marker to read the event. The one place events are listed on Live.
+/// The last hour along the bottom of the map: what came in above the line,
+/// what went out below it, events as markers. Drag across it to replay the
+/// map at that moment; click a marker to read the event. The one place events
+/// are listed on Live.
 struct LiveTimeline: View {
     @Environment(\.palette) private var palette
     let timeline: NetTimeline
@@ -16,9 +17,9 @@ struct LiveTimeline: View {
     @State private var dragging = false
     @FocusState private var focused: Bool
 
-    private static let minSpan: Millis = 10 * 60_000
+    private static let minSpan: Millis = 2 * 60_000
     private static let maxSpan: Millis = 60 * 60_000
-    private static let height = 36.0
+    private static let height = 56.0
 
     var body: some View {
         let end = Millis.now
@@ -29,19 +30,19 @@ struct LiveTimeline: View {
         HStack(alignment: .top, spacing: Space.lg) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Last \(minutes) min").font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color)
-                if let replay, let at = nearest(replay) {
-                    Text(NetFormat.rate(at.rateIn + at.rateOut)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-                } else {
-                    Text(LowtideFormat.count(timeline.events.count, "event")).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                if let at = replay.flatMap(nearest) ?? timeline.points.last {
+                    Text("↓ \(NetFormat.rate(at.rateIn))").foregroundStyle(palette.ok.color)
+                    Text("↑ \(NetFormat.rate(at.rateOut))").foregroundStyle(palette.brand.color)
                 }
             }
+            .font(.ui(.xs)).monospacedDigit()
             .frame(width: 96, alignment: .leading)
             trace(start: start, end: end, span: span, minutes: minutes)
             Group {
                 if replay == nil {
-                    Text("Live").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                    Text(timeline.events.isEmpty ? "Live" : LowtideFormat.count(timeline.events.count, "event")).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 } else {
-                    Button("Back to live") { replay = nil }.buttonStyle(.lowtide(.secondary, size: .small))
+                    Button("Back to Live") { replay = nil }.buttonStyle(.lowtide(.secondary, size: .small))
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -58,14 +59,18 @@ struct LiveTimeline: View {
     }
 
     private func trace(start: Millis, end: Millis, span: Millis, minutes: Int) -> some View {
-        let x = { (t: Millis) in Double(t - start) / Double(span) * width }
+        let place = { (t: Millis, width: Double) in Double(t - start) / Double(span) * width }
+        let x = { (t: Millis) in place(t, width) }
         let time = { (px: Double) in start + Millis(px / max(width, 1) * Double(span)) }
         return Canvas { context, size in
             let h = Self.height
+            let x = { (t: Millis) in place(t, size.width) }
             let points = timeline.points
-            let peak = Double(max(1, points.map { $0.rateIn + $0.rateOut }.max() ?? 1))
+            // The two directions share a scale and meet at a line: in above, out below.
+            let line = h * 0.62
+            let peak = Double(max(1, points.map { max($0.rateIn, $0.rateOut) }.max() ?? 1))
             // Square root: quiet stretches stay visible next to a big download.
-            let y = { (rate: Int64) in h - sqrt(Double(rate) / peak) * (h - 4) }
+            let share = { (rate: Int64) in sqrt(Double(rate) / peak) }
             let every = max(1, Int((Double(minutes) / 4).rounded()))
             for mark in (1...4).map({ $0 * every }) where mark < minutes {
                 let px = x(end - Millis(mark) * 60_000)
@@ -78,20 +83,32 @@ struct LiveTimeline: View {
                              at: CGPoint(x: px + 3, y: h + 8), anchor: .leading)
             }
             context.draw(Text("Now").font(.ui(.xxs)).foregroundStyle(palette.ink4.color), at: CGPoint(x: size.width, y: h + 8), anchor: .trailing)
-            if let firstPoint = points.first, let lastPoint = points.last {
-                var total = Path(), upload = Path(), area = Path()
-                area.move(to: CGPoint(x: x(firstPoint.t), y: h))
+            func area(_ height: Double, _ rate: (TimelinePoint) -> Int64) -> (area: Path, edge: Path) {
+                var edge = Path(), area = Path()
                 for (i, p) in points.enumerated() {
-                    let a = CGPoint(x: x(p.t), y: y(p.rateIn + p.rateOut)), b = CGPoint(x: x(p.t), y: y(p.rateOut))
-                    if i == 0 { total.move(to: a); upload.move(to: b) } else { total.addLine(to: a); upload.addLine(to: b) }
-                    area.addLine(to: a)
+                    let at = CGPoint(x: x(p.t), y: line - share(rate(p)) * height)
+                    if i == 0 {
+                        edge.move(to: at)
+                        area.move(to: CGPoint(x: at.x, y: line))
+                    } else {
+                        edge.addLine(to: at)
+                    }
+                    area.addLine(to: at)
                 }
-                area.addLine(to: CGPoint(x: x(lastPoint.t), y: h))
+                if let last = points.last { area.addLine(to: CGPoint(x: x(last.t), y: line)) }
                 area.closeSubpath()
-                context.fill(area, with: .color(palette.brand.opacity(0.08).color))
-                context.stroke(total, with: .color(palette.ok.opacity(0.6).color), lineWidth: 1)
-                context.stroke(upload, with: .color(palette.brand.opacity(0.6).color), lineWidth: 1)
+                return (area, edge)
             }
+            if points.count > 1 {
+                for (height, tone, rate) in [(line - 6, palette.ok, { $0.rateIn }), (line - h, palette.brand, { $0.rateOut })]
+                    as [(Double, ColorValue, (TimelinePoint) -> Int64)] {
+                    let shape = area(height, rate)
+                    context.fill(shape.area, with: .linearGradient(Gradient(colors: [tone.opacity(0.42).color, tone.opacity(0.06).color]),
+                                                                   startPoint: CGPoint(x: 0, y: line - height), endPoint: CGPoint(x: 0, y: line)))
+                    context.stroke(shape.edge, with: .color(tone.color), style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
+                }
+            }
+            context.fill(Path(CGRect(x: 0, y: line - 0.5, width: size.width, height: 1)), with: .color(palette.lineStrong.color))
             for event in timeline.events {
                 let px = x(event.t)
                 let tone = event.severity == .alert ? palette.bad : palette.warn
@@ -143,7 +160,7 @@ struct LiveTimeline: View {
             if let hover, picked == nil {
                 HStack(spacing: 6) {
                     Text(NetFormat.clock(hover.t)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
-                    Text(hover.text).font(.ui(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(hover.text.masked).font(.ui(.xs)).foregroundStyle(palette.ink.color).lineLimit(1)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .overlaySurface(radius: Radius.md)
@@ -182,7 +199,7 @@ struct LiveTimeline: View {
             @unknown default: break
             }
         }
-        .help("Drag to replay the map at that moment; click a marker to read its event (← → step half a minute)")
+        .help("Drag to replay")
     }
 
     private func scrub(_ px: Double, time: (Double) -> Millis) {
@@ -206,10 +223,10 @@ private struct EventCard: View {
                 Spacer()
                 Text(NetFormat.clock(event.t)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
             }
-            Text(event.text).font(.ui(.sm)).foregroundStyle(palette.ink.color).fixedSize(horizontal: false, vertical: true)
+            Text(event.text.masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             if !event.app.isEmpty, event.kind != "away" {
-                Button("Show \(event.app)", action: onShow).buttonStyle(.lowtide(.secondary, size: .small))
+                Button("Show \(ProgramNames.title(event.app))", action: onShow).buttonStyle(.lowtide(.secondary, size: .small))
             }
         }
         .padding(Space.lg)

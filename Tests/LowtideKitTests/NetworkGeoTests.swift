@@ -235,4 +235,45 @@ private enum MMDBWriter {
         #expect(arc.c.y < 0 && arc.at(0) == .zero && arc.at(1) == CGPoint(x: 100, y: 0))
         #expect(MapScene.hash("Safari") == MapScene.hash("Safari") && MapScene.hash("a") != MapScene.hash("b"))
     }
+
+    @Test func countriesLightUpTheirOwnLand() {
+        let world = WorldData.shared
+        let land = Set(world.landCells)
+        for code in ["US", "DE", "JP", "BR"] {
+            let cells = world.cells(of: code)
+            #expect(cells.count > 5 && Set(cells).isSubset(of: land), "\(code): \(cells.count)")
+        }
+        #expect(world.cells(of: "ZZ").isEmpty)
+        // Neighbors share the cells their border runs through, no more.
+        let france = Set(world.cells(of: "FR")), spain = Set(world.cells(of: "ES"))
+        #expect(france.intersection(spain).count * 4 < min(france.count, spain.count), "\(france.intersection(spain).count) of \(france.count), \(spain.count)")
+    }
+
+    private func node(_ id: String, _ x: Double, _ y: Double, active: Bool = true) -> MapScene.Node {
+        MapScene.Node(id: id, kind: id == MapScene.homeID ? .home : .country(id), label: id, sub: "", owners: [], apps: [], countries: [],
+                      point: CGPoint(x: x, y: y), r: 3, active: active, flagged: false, pinned: true, rate: 1)
+    }
+
+    @Test func theCameraFramesWhatIsConnected() {
+        let size = CGSize(width: 1000, height: 600)
+        var scene = MapScene()
+        scene.nodes = [node(MapScene.homeID, 300, 200), node("a", 420, 260), node("idle", 440, 300, active: false)]
+        let camera = scene.frame(size: size)
+        #expect(camera == MapCamera(x: 370, y: 250, zoom: 2.4))
+        // A little movement inside the view leaves it alone; leaving it doesn't.
+        scene.nodes[1] = node("a", 430, 262)
+        #expect(scene.frame(size: size, current: camera) == camera)
+        scene.nodes[1] = node("a", 950, 262)
+        let wide = scene.frame(size: size, current: camera)
+        #expect(wide.zoom < 1.3 && wide.screen(CGPoint(x: 950, y: 262), size).x < 1000)
+        #expect(MapScene().frame(size: size) == MapCamera(x: 500, y: 300, zoom: 1))
+    }
+
+    @Test func privacyDoesNotShowWhereThisMacIs() {
+        let home = HomeLocation(point: GeoPoint(lat: 52.5, lon: 13.4), city: nil)
+        let size = CGSize(width: 1000, height: 500)
+        let hidden = MapScene.world(size: size, edges: [], flagged: [], home: home, hidden: true)
+        #expect(hidden.home != MapScene.world(size: size, edges: [], flagged: [], home: home).home)
+        #expect(hidden.nodes.first?.label == "This Mac")
+    }
 }

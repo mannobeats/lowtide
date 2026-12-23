@@ -35,8 +35,8 @@ struct SignalLog: View {
                 HStack(spacing: 10) {
                     Circle().fill((entry.ok ? palette.ok : palette.bad).color).frame(width: 6, height: 6)
                         .accessibilityLabel(entry.ok ? "Done" : "Failed")
-                    Text(entry.text).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineLimit(1)
-                        .help(entry.detail ?? "")
+                    Text(entry.text.masked).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                        .help(entry.detail?.masked ?? "")
                     Spacer(minLength: Space.sm)
                     Text(entry.source).font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                     Text(Self.stamp(entry.at)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)

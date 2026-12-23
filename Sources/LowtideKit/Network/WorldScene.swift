@@ -29,8 +29,31 @@ public struct WorldProjection: Sendable {
     public var height: Double { (latMax - latMin) * scale }
 }
 
+/// Where the map's camera looks: a point in map space and a zoom.
+public struct MapCamera: Sendable, Equatable {
+    public var x: Double
+    public var y: Double
+    public var zoom: Double
+
+    public init(x: Double, y: Double, zoom: Double) {
+        self.x = x
+        self.y = y
+        self.zoom = zoom
+    }
+
+    /// A map point in a view of `size`.
+    public func screen(_ p: CGPoint, _ size: CGSize) -> CGPoint {
+        CGPoint(x: (p.x - x) * zoom + size.width / 2, y: (p.y - y) * zoom + size.height / 2)
+    }
+
+    /// The map point under a view point.
+    public func map(_ p: CGPoint, _ size: CGSize) -> CGPoint {
+        CGPoint(x: (p.x - size.width / 2) / zoom + x, y: (p.y - size.height / 2) / zoom + y)
+    }
+}
+
 /// The map's nodes and links for one moment, in view coordinates.
-public struct MapScene: Sendable {
+public struct MapScene: Sendable, Equatable {
     public enum Kind: Sendable, Hashable {
         case home
         case country(String)
@@ -123,16 +146,42 @@ public struct MapScene: Sendable {
         return 0.1 + min(14, log2(1 + Double(rate) / 1500) * 0.9)
     }
 
+    /// Where the camera rests with nothing locked: on this Mac and the places
+    /// it is connected to, as close as they allow, filling the view's height.
+    /// `current` stays when it still shows them all and isn't much too wide.
+    public func frame(size: CGSize, current: MapCamera? = nil, limit: Double = 2.4) -> MapCamera {
+        let whole = MapCamera(x: size.width / 2, y: size.height / 2, zoom: 1)
+        // Every open connection counts, talking or not: a camera that followed
+        // each burst would never rest.
+        let live = nodes.map(\.point)
+        guard live.count > 1, size.width > 0, size.height > 0 else { return whole }
+        let pad = CGSize(width: 90, height: 84)
+        func box(_ points: [CGPoint]) -> CGRect {
+            points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        }
+        let bounds = box(live)
+        let zoom = min(limit, max(1, min((size.width - pad.width * 2) / max(bounds.width, 1),
+                                         (size.height - pad.height * 2) / max(bounds.height, 1))))
+        if let current, current.zoom <= zoom * 1.1, current.zoom >= zoom * 0.7 {
+            let seen = CGRect(x: current.x - size.width / 2 / current.zoom, y: current.y - size.height / 2 / current.zoom,
+                              width: size.width / current.zoom, height: size.height / current.zoom)
+                .insetBy(dx: 40 / current.zoom, dy: 40 / current.zoom)
+            if live.allSatisfy(seen.contains) { return current }
+        }
+        return MapCamera(x: bounds.midX, y: bounds.midY, zoom: zoom)
+    }
+
     /// One node per country (owners listed, no invented cities), and one
     /// "Nearby edge" beside home for servers whose round trip rules out
-    /// the country they're registered in.
-    public static func world(size: CGSize, edges: [NetEdge], flagged: Set<String>, home: HomeLocation,
+    /// the country they're registered in. `hidden` (Privacy Mode) draws this
+    /// Mac in the middle of the Atlantic instead of where it is.
+    public static func world(size: CGSize, edges: [NetEdge], flagged: Set<String>, home: HomeLocation, hidden: Bool = false,
                              world: WorldData = .shared) -> MapScene {
         let projection = WorldProjection(size: size, world: world)
         var scene = MapScene()
-        let origin = projection.project(home.point)
+        let origin = projection.project(hidden ? GeoPoint(lat: 32, lon: -42) : home.point)
         scene.home = origin
-        scene.nodes.append(Node(id: homeID, kind: .home, label: home.city.map { "This Mac · \($0.name)" } ?? "This Mac", sub: "",
+        scene.nodes.append(Node(id: homeID, kind: .home, label: hidden ? "This Mac" : home.city.map { "This Mac · \($0.name)" } ?? "This Mac", sub: "",
                                 owners: [], apps: [], countries: [], point: origin, r: 5, active: true, flagged: false,
                                 pinned: true, rate: 0, bestRTT: nil, anchoredWithin: nil))
         let margin = home.uncertaintyKm + 150
@@ -172,7 +221,7 @@ public struct MapScene: Sendable {
             } else {
                 kind = .country(key)
                 let label = world.countries[key]!.label
-                let anchor = world.anchor(of: key, home: home.point, reach: group.reach) ?? label
+                let anchor = hidden ? label : world.anchor(of: key, home: home.point, reach: group.reach) ?? label
                 if anchor != label { anchored = group.reach }
                 point = projection.project(anchor)
             }

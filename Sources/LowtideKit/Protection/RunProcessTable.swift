@@ -34,7 +34,7 @@ public struct ProcessStart: Sendable, Hashable {
 
 /// The process table, read straight from the kernel (`libproc`, no child
 /// processes): parents, groups, start times, arguments, working folders and
-/// sockets. `refresh()` keeps a snapshot and remembers which processes
+/// sockets. `refresh()` keeps a snapshot up to date and remembers which processes
 /// started recently, so the decoys can ask "what launched around then?"
 /// long after a short-lived process is gone.
 public enum RunProcessTable {
@@ -115,48 +115,86 @@ public enum RunProcessTable {
         return false
     }
 
+    // MARK: Arguments
+
+    /// A process's arguments and environment (only this user's processes).
+    /// Read every time a process starts, so the buffer isn't cleared first:
+    /// that alone cost more than the read.
+    public static func launch(_ pid: Int32) -> (args: [String], env: [String])? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        let limit = 256 * 1024
+        let buffer = [UInt8](unsafeUninitializedCapacity: limit) { bytes, count in
+            var size = limit
+            count = sysctl(&mib, 3, bytes.baseAddress, &size, nil, 0) == 0 ? size : 0
+        }
+        return ProcTable.parseProcargs(buffer)
+    }
+
     // MARK: The shared snapshot
 
     /// How long starts are remembered.
     static let keepStarts: UInt64 = 15 * 60_000
+    /// How long a new process is read again on every pass: it may still
+    /// `exec` another program, rename itself or join a job.
+    static let young: UInt64 = 3_000
+    /// Every process is read again this often, for what changes later
+    /// (parents that quit).
+    static let fullEvery: UInt64 = 30_000
 
     private struct State {
         var procs: [Int32: RunProcInfo] = [:]
         var starts: [ProcessStart] = []
+        var pids: [Int32] = []
+        /// Started less than `young` ago, at the last pass.
+        var young: Set<Int32> = []
+        var fullAt: UInt64 = 0
     }
 
     private static let state = Mutex(State())
 
-    /// Reads the whole table now and returns it; processes new since the
-    /// last read join the start history.
+    /// Brings the table up to date and returns it; processes new since the
+    /// last pass join the start history. One call lists every pid; only new
+    /// and young processes, and `also` (the terminals' shells, whose
+    /// foreground job changes), are read one by one, so a pass over a quiet
+    /// Mac costs next to nothing.
     @discardableResult
-    public static func refresh(now: UInt64 = Clock.now) -> [Int32: RunProcInfo] {
-        let old = state.withLock { $0.procs }
-        var procs: [Int32: RunProcInfo] = [:]
-        procs.reserveCapacity(old.count + 16)
-        var fresh: [RunProcInfo] = []
-        for pid in ProcTable.pids() {
-            guard let info = info(pid) else { continue }
-            // A pid seen before under the same start time is the same process.
-            if !old.isEmpty, old[pid]?.started != info.started { fresh.append(info) }
-            procs[pid] = info
-        }
-        let starts = fresh.map {
-            ProcessStart(pid: $0.pid, comm: $0.comm, path: ProcTable.path($0.pid), parent: procs[$0.ppid]?.comm, started: $0.started)
-        }
+    public static func refresh(now: UInt64 = Clock.now, also: Set<Int32> = []) -> [Int32: RunProcInfo] {
         state.withLock { table in
-            table.procs = procs
-            table.starts.append(contentsOf: starts)
-            let cutoff = now > keepStarts ? now - keepStarts : 0
-            if let keep = table.starts.firstIndex(where: { $0.started >= cutoff }) {
-                table.starts.removeFirst(keep)
-            } else {
-                table.starts.removeAll()
+            let pids = ProcTable.pids()
+            let full = table.procs.isEmpty || now < table.fullAt || now - table.fullAt >= fullEvery
+            if !full, table.young.isEmpty, also.isEmpty, pids == table.pids { return table.procs }
+            let first = table.procs.isEmpty
+            var fresh: [RunProcInfo] = []
+            for pid in pids where full || table.procs[pid] == nil || table.young.contains(pid) || also.contains(pid) {
+                guard let info = info(pid) else {
+                    table.procs[pid] = nil
+                    continue
+                }
+                // A pid seen before under the same start time is the same process.
+                if !first, table.procs[pid]?.started != info.started { fresh.append(info) }
+                table.procs[pid] = info
             }
+            if full { table.fullAt = now }
+            if table.procs.count > pids.count || pids != table.pids {
+                let alive = Set(pids)
+                for pid in table.procs.keys where !alive.contains(pid) { table.procs[pid] = nil }
+            }
+            table.pids = pids
+            table.young = Set((first ? Array(table.procs.values) : fresh + table.young.compactMap { table.procs[$0] })
+                .lazy.filter { now < $0.started + young }.map(\.pid))
+            for info in fresh {
+                table.starts.append(ProcessStart(pid: info.pid, comm: info.comm, path: ProcTable.path(info.pid),
+                                                 parent: table.procs[info.ppid]?.comm, started: info.started))
+            }
+            let cutoff = now > keepStarts ? now - keepStarts : 0
+            if let oldest = table.starts.first, oldest.started < cutoff { table.starts.removeAll { $0.started < cutoff } }
             if table.starts.count > 5000 { table.starts.removeFirst(table.starts.count - 5000) }
+            return table.procs
         }
-        return procs
     }
+
+    /// Processes that started in the last few seconds, as of the last pass.
+    static var youngest: [RunProcInfo] { state.withLock { table in table.young.compactMap { table.procs[$0] } } }
 
     /// The last snapshot.
     public static var snapshot: [Int32: RunProcInfo] { state.withLock { $0.procs } }

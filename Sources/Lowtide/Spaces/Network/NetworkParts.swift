@@ -47,6 +47,15 @@ struct AppGlyph: View {
     }
 }
 
+/// A tooltip that follows Privacy Mode from inside a table's cell. A column
+/// must not read the app's state itself: its rows would update while the page
+/// they are on goes away, and SwiftUI crashes.
+struct MaskedHelp: ViewModifier {
+    let text: String
+
+    func body(content: Content) -> some View { content.help(text.masked) }
+}
+
 /// Starts or stops packet capture. Asking for access is part of starting.
 struct CaptureButton: View {
     private var model = NetworkModel.shared
@@ -59,13 +68,11 @@ struct CaptureButton: View {
         Button {
             Task { await model.toggleCapture() }
         } label: {
-            Label(running ? "Stop capture" : "Capture packets", systemImage: running ? "stop.fill" : "record.circle")
+            Label(running ? "Stop Capture" : "Capture Packets", systemImage: running ? "stop.fill" : "record.circle")
         }
         .buttonStyle(.lowtide(primary ?? !running ? .primary : .secondary, size: .small))
         .disabled(model.capturePending)
-        .help(running ? "Stop capturing packets" : model.overview.capture.permitted
-            ? "Record every packet: DNS names, TLS server names and HTTP requests"
-            : "Capturing packets needs access to /dev/bpf*; macOS asks for your password once (until restart)")
+        .help(running || model.overview.capture.permitted ? "" : "Asks for your password once per restart")
     }
 }
 

@@ -82,13 +82,16 @@ public struct ProtectionAlert: Sendable, Hashable {
     public var subject: String
     public var text: String
     public var at: UInt64
+    /// The install it is about.
+    public var runID: UInt64?
 
-    public init(kind: Kind, severity: Severity, subject: String, text: String, at: UInt64 = Clock.now) {
+    public init(kind: Kind, severity: Severity, subject: String, text: String, at: UInt64 = Clock.now, runID: UInt64? = nil) {
         self.kind = kind
         self.severity = severity
         self.subject = subject
         self.text = text
         self.at = at
+        self.runID = runID
     }
 }
 
@@ -100,7 +103,7 @@ public struct ProtectionAlert: Sendable, Hashable {
 /// did something unusual raises the tripwire.
 ///
 /// Limits, by design: processes are sampled four times a second while
-/// something runs (twice when idle) and sockets once per sample, so
+/// something runs (twice when idle, listing pids only) and sockets once per sample, so
 /// something that starts and ends between samples can be missed, and file
 /// changes are "while it ran", not proven to be its own.
 public actor RunEngine {
@@ -113,9 +116,9 @@ public actor RunEngine {
     static let settle: UInt64 = 2000
     /// Distinct changed paths counted per run, at most.
     static let maxPaths = 200_000
-    /// How long a new process is re-read: npm starts titled `npm` and
-    /// renames itself `npm install …` a moment later.
-    static let young: UInt64 = 3000
+    /// Connections are read this often while something runs: the network
+    /// monitor has nothing newer in between.
+    static let netEvery: UInt64 = 1000
 
     struct ConnSeen {
         var ip: String
@@ -161,8 +164,13 @@ public actor RunEngine {
     }
 
     private var active: [Active] = []
-    private var done: [Run] = []
+    /// Finished runs, read from disk the first time anything asks: the file
+    /// can hold megabytes, and `shared` is first touched on the main thread.
+    private var saved: [Run]?
     private var nextID: UInt64 = 0
+    /// New processes already looked at, so their arguments are read once.
+    private var examined: [Int32: UInt64] = [:]
+    private var netAt: UInt64 = 0
     private var known: [Int32: RunProcInfo] = [:]
     private var watcher: ChangeWatcher?
     private var watched: Set<String> = []
@@ -177,9 +185,21 @@ public actor RunEngine {
     public init(file: URL = JSONStore.url("runs.json"), home: String = Paths.home.path) {
         self.file = file
         self.home = home
-        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONStore.decoder.decode([Run].self, from: $0) }
-        done = saved ?? []
-        nextID = done.map(\.id).max() ?? 0
+    }
+
+    private var done: [Run] {
+        get { load() }
+        set { saved = newValue }
+    }
+
+    @discardableResult
+    private func load() -> [Run] {
+        if let saved { return saved }
+        var runs = (try? Data(contentsOf: file)).flatMap { try? JSONStore.decoder.decode([Run].self, from: $0) } ?? []
+        for index in runs.indices where runs[index].verdict != .info { RunWriteUp.rejudge(&runs[index], home: home) }
+        saved = runs
+        nextID = max(nextID, runs.map(\.id).max() ?? 0)
+        return runs
     }
 
     // MARK: Lifecycle
@@ -247,9 +267,10 @@ public actor RunEngine {
     /// One sample; true while something is being followed.
     func tick(now: UInt64) async -> Bool {
         // Read the process table now: a one-second install is over in four ticks.
-        let snapshot = RunProcessTable.refresh(now: now)
+        let terminals = sources.terminals?() ?? []
+        let snapshot = RunProcessTable.refresh(now: now, also: Set(terminals.map(\.shell)))
         guard !snapshot.isEmpty else { return !active.isEmpty }
-        followTerminals(snapshot, now: now)
+        followTerminals(terminals, snapshot, now: now)
         detectInstallers(snapshot, now: now)
         known = snapshot
         for index in active.indices {
@@ -261,7 +282,8 @@ public actor RunEngine {
         if active.contains(where: { $0.ended == nil && ($0.ecosystem != nil || now - $0.started < 30_000) }) {
             sources.boost?()
         }
-        if !active.isEmpty, let connections = sources.connections {
+        if !active.isEmpty, now >= netAt + Self.netEvery, let connections = sources.connections {
+            netAt = now
             collectNet(await connections())
         }
         let settled = active.filter { $0.ended.map { now >= $0 + Self.settle } ?? false }
@@ -277,8 +299,8 @@ public actor RunEngine {
         return !active.isEmpty
     }
 
-    private func followTerminals(_ snapshot: [Int32: RunProcInfo], now: UInt64) {
-        let terminals = sources.terminals?() ?? []
+    private func followTerminals(_ terminals: [TerminalShell], _ snapshot: [Int32: RunProcInfo], now: UInt64) {
+        guard !terminals.isEmpty || !active.isEmpty else { return }
         for terminal in terminals {
             let group = snapshot[terminal.shell]?.tpgid ?? 0
             let running = group > 0 && group != terminal.shell
@@ -306,7 +328,7 @@ public actor RunEngine {
         return snapshot.values
             .filter { $0.pgid == group && $0.ppid == shell }
             .sorted { ($0.started, $0.pid) < ($1.started, $1.pid) }
-            .compactMap { ProcTable.arguments($0.pid) }
+            .compactMap { RunProcessTable.launch($0.pid)?.args }
     }
 
     static func describe(_ parts: [[String]]) -> (String, Ecosystem?) {
@@ -329,8 +351,9 @@ public actor RunEngine {
     }
 
     private func begin(_ source: Run.Source, pty: String?, root: Int32, group: Int32?, now: UInt64) -> Active {
+        load()
         nextID += 1
-        let parts = group.map { Self.jobCommand($0, known) } ?? [ProcTable.arguments(root)].compactMap { $0 }
+        let parts = group.map { Self.jobCommand($0, known) } ?? [RunProcessTable.launch(root)?.args].compactMap { $0 }
         let (command, ecosystem) = Self.describe(parts)
         var run = Active(id: nextID, source: source, pty: pty, root: root, group: group, command: command,
                          cwd: ProcTable.cwd(root), started: now, ecosystem: ecosystem)
@@ -390,14 +413,21 @@ public actor RunEngine {
     private func detectInstallers(_ snapshot: [Int32: RunProcInfo], now: UInt64) {
         guard !known.isEmpty else { return }
         let uid = RunProcessTable.currentUID
-        for info in snapshot.values where info.uid == uid && now >= info.started && now - info.started < Self.young {
+        let young = RunProcessTable.youngest
+        examined = young.isEmpty ? [:] : examined.filter { pid, _ in young.contains { $0.pid == pid } }
+        for info in young where info.uid == uid && RunRules.mayInstall(info.comm) {
             let pid = info.pid
+            // Read once, unless it can still rename itself (npm starts titled
+            // `npm` and becomes `npm install …` a moment later).
+            let key = info.started &* 31 &+ UInt64(bitPattern: Int64(info.comm.hashValue))
+            if examined[pid] == key, !RunRules.renames(info.comm) { continue }
+            examined[pid] = key
             let followed = active.contains { run in
                 run.root == pid || run.pids[pid] != nil || run.group == info.pgid
                     || RunProcessTable.descends(pid, from: run.root, in: snapshot)
                     || run.pids.keys.contains { RunProcessTable.descends(pid, from: $0, in: snapshot) }
             }
-            guard !followed, let args = ProcTable.arguments(pid), RunRules.installerProcess(args) != nil else { continue }
+            guard !followed, let args = RunProcessTable.launch(pid)?.args, RunRules.installerProcess(args) != nil else { continue }
             active.append(begin(.detected, pty: nil, root: pid, group: nil, now: now))
         }
     }
@@ -410,7 +440,7 @@ public actor RunEngine {
                 let belongs = info.pid == run.root || run.group == info.pgid || run.pids[info.ppid] != nil
                 // Older processes that happen to share a group are not ours.
                 guard belongs, info.started + 1000 >= run.started else { continue }
-                let (args, env) = ProcTable.launch(info.pid) ?? ([], [])
+                let (args, env) = RunProcessTable.launch(info.pid) ?? ([], [])
                 run.pids[info.pid] = RunWriteUp.Seen(comm: info.comm, ppid: info.ppid, started: info.started, lastSeen: now,
                                                      args: args, script: RunRules.script(of: args, env: env))
                 added = true
@@ -593,7 +623,7 @@ public actor RunEngine {
         if run.ecosystem != nil, run.verdict != .info {
             let short = RunRules.shortForAlert(run.command)
             onAlert?(ProtectionAlert(kind: .tripwire, severity: run.verdict, subject: short,
-                                     text: "\(short): \(run.findings.first?.text ?? "")"))
+                                     text: "\(short): \(run.findings.first?.text ?? "")", runID: run.id))
         }
         done.insert(run, at: 0)
         if done.count > Self.keepRuns { done.removeLast(done.count - Self.keepRuns) }

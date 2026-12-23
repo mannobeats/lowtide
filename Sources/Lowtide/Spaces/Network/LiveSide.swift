@@ -12,8 +12,10 @@ struct LiveSide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            NeedsALook(apps: overview.apps, flagged: flagged, onLock: onLock)
-            Hairline()
+            if !flagged.isEmpty {
+                NeedsALook(flagged: flagged, onLock: onLock)
+                Hairline()
+            }
             Readings(series: overview.series, capturing: overview.capture.running)
             Hairline()
             Busiest(apps: overview.apps, onLock: onLock)
@@ -28,38 +30,32 @@ struct LiveSide: View {
 /// scores are in each app's dossier.
 private struct NeedsALook: View {
     @Environment(\.palette) private var palette
-    let apps: [NetApp]
     let flagged: [NetApp]
     let onLock: (String) -> Void
 
     var body: some View {
         HUDSection("Needs a look") {
-            if flagged.isEmpty { Text("All clear") } else { Text("\(flagged.count) flagged").foregroundStyle(palette.warn.color) }
+            Text("\(flagged.count)").foregroundStyle(palette.warn.color)
         } content: {
-            if flagged.isEmpty {
-                Text("\(LowtideFormat.count(apps.count, "app")) checked. None needs a look.")
-                    .font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.horizontal, Space.sm).padding(.bottom, Space.xs)
-            } else {
                 ForEach(flagged.prefix(5)) { app in
                     HUDRow { onLock(app.name) } content: {
                         AppGlyph(path: app.app ?? app.path)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(app.name).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
-                            Text(app.reasons.first?.label ?? "").font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                            Text(ProgramNames.title(app.name)).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                            Text((app.reasons.first?.label ?? "").masked).font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         Text(String(app.score)).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.bad.color)
                     }
                     .frame(height: 40)
-                    .help("Risk \(app.score) of 100. Open its dossier.")
+                    .help("Score \(app.score) of 100")
                 }
-            }
         }
     }
 }
 
-/// The traffic every snapshot. Capture-only readings appear while
-/// capturing; otherwise one line says capture is off.
+/// The traffic every snapshot: both directions large, then the counts.
+/// Capture-only readings appear while capturing.
 private struct Readings: View {
     @Environment(\.palette) private var palette
     let series: [NetSample]
@@ -67,23 +63,32 @@ private struct Readings: View {
 
     var body: some View {
         let last = series.last ?? NetSample()
-        HUDSection("Traffic") {
-            Text("Every few seconds")
-        } content: {
-            reading("Download", NetFormat.rate(last.bytesIn), series.map { Double($0.bytesIn) }, .ok)
-            reading("Upload", NetFormat.rate(last.bytesOut), series.map { Double($0.bytesOut) }, .brand)
+        HUDSection("Traffic") { EmptyView() } content: {
+            HStack(spacing: Space.sm) {
+                flow("Down", last.bytesIn, series.map { Double($0.bytesIn) }, .ok)
+                flow("Up", last.bytesOut, series.map { Double($0.bytesOut) }, .brand)
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.bottom, Space.xs)
             reading("New connections", "\(last.newConns)/s", series.map { Double($0.newConns) }, .neutral)
             reading("Open connections", "\(last.active)", series.map { Double($0.active) }, .neutral)
             if capturing {
                 reading("Requests", "\(last.http)/s", series.map { Double($0.http) }, .neutral)
                 reading("Packets", "\(last.packets)/s", series.map { Double($0.packets) }, .neutral)
                 reading("DNS lookups", "\(last.dns)/s", series.map { Double($0.dns) }, .neutral)
-            } else {
-                Text("Capture off · requests, packets and DNS lookups need it")
-                    .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(2)
-                    .padding(.horizontal, Space.sm).frame(minHeight: 26, alignment: .leading)
             }
         }
+    }
+
+    private func flow(_ label: String, _ rate: Int64, _ values: [Double], _ tone: Tone) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.ui(.xxs)).foregroundStyle(palette.ink3.color)
+            Text(NetFormat.rate(rate)).font(.ui(.base, .medium)).monospacedDigit().foregroundStyle(palette.ink.color).lineLimit(1)
+                .contentTransition(.numericText())
+            Sparkline(values: Array(values.suffix(60)), tone: tone).frame(height: 28).padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private func reading(_ label: String, _ value: String, _ values: [Double], _ tone: Tone) -> some View {
@@ -114,14 +119,14 @@ private struct Busiest: View {
             Text("\(apps.count) online")
         } content: {
             if busy.isEmpty {
-                Text("Nothing is moving data right now.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("All quiet").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                     .padding(.horizontal, Space.sm).padding(.bottom, Space.xs)
             }
             ForEach(Array(busy)) { app in
                 HUDRow { onLock(app.name) } content: {
                     AppGlyph(path: app.app ?? app.path)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(app.name).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                        Text(ProgramNames.title(app.name)).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
                         GeometryReader { geo in
                             HStack(spacing: 0) {
                                 Rectangle().fill(palette.ok.color).frame(width: geo.size.width * Double(app.rateIn) / peak)
@@ -147,25 +152,22 @@ private struct Busiest: View {
 /// Connections as they open, newest first.
 private struct Opened: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let conns: [NetConn]
     let onLock: (String) -> Void
 
     var body: some View {
-        HUDSection("Activity") {
-            Text("\(conns.count) recent connections")
-        } content: {
+        HUDSection("Activity") { EmptyView() } content: {
             if conns.isEmpty {
-                Text("New connections appear here as apps open them.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("No new connections").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                     .padding(.horizontal, Space.sm).padding(.bottom, Space.xs)
             }
             ForEach(conns.prefix(30)) { conn in
                 HUDRow { onLock(conn.app) } content: {
                     Text(NetFormat.clock(conn.firstSeen)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color)
                         .frame(width: 56, alignment: .leading)
-                    Text(conn.app).font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).layoutPriority(1)
-                    Text(privacy ? "•••••" : NetFormat.endpoint(conn.host, conn.remote, conn.remotePort))
-                        .font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                    Text(ProgramNames.title(conn.app)).font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).layoutPriority(1)
+                    Text(NetFormat.endpoint(conn.host, conn.remote, conn.remotePort))
+                        .font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                     Spacer(minLength: 0)
                 }
                 .frame(height: 26)

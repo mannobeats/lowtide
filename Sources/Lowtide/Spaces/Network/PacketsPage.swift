@@ -5,7 +5,6 @@ import SwiftUI
 /// small language, newest at the bottom while following.
 struct PacketsPage: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     private var model = NetworkModel.shared
     @State private var filter = ""
     @State private var applied = ""
@@ -13,6 +12,7 @@ struct PacketsPage: View {
     @State private var page = PacketPage()
     @State private var loaded = false
     @State private var selected: Int?
+    @State private var help = false
 
     static let presets: [(String, String)] = [
         ("DNS", "dns"), ("TLS", "tls"), ("HTTP", "http"), ("QUIC", "quic"), ("Big uploads", "out len>1000"),
@@ -31,9 +31,8 @@ struct PacketsPage: View {
                         Label(follow ? "Pause" : "Follow", systemImage: follow ? "pause.fill" : "play.fill")
                     }
                     .buttonStyle(.lowtide(.quiet, size: .small))
-                    .help(follow ? "Stop following new packets" : "Follow new packets as they arrive")
                 }
-                if !locked { CaptureButton() }
+                if !locked { CaptureButton(primary: !capture.running) }
             }
             if locked {
                 notPermitted
@@ -58,11 +57,12 @@ struct PacketsPage: View {
         .task(id: "\(applied)|\(follow)|\(capture.running)") {
             let engine = model.engine
             let query = applied
-            repeat {
-                page = await Task.detached { engine.packets(filter: query, limit: 3_000) }.value
+            @MainActor func read() async {
+                let now = await Task.detached { engine.packets(filter: query, limit: 3_000) }.value
+                if now.rows.last?.seq != page.rows.last?.seq || now.rows.count != page.rows.count || now.stored != page.stored { page = now }
                 loaded = true
-                try? await Task.sleep(for: .milliseconds(800))
-            } while follow && capture.running && !Task.isCancelled
+            }
+            if follow, capture.running { await LivePoll.run(every: .milliseconds(800), read) } else { await read() }
         }
         .animation(Motion.base, value: selected)
     }
@@ -75,16 +75,14 @@ struct PacketsPage: View {
     }
 
     private func describe(_ capture: CaptureStatus) -> String {
-        let state = capture.running ? "capturing on \(capture.interface ?? "")" : "capture stopped"
-        let dropped = capture.dropped > 0 ? " · \(capture.dropped.formatted()) dropped" : ""
-        return "\(page.matched.formatted()) of \(page.stored.formatted()) packets in memory · \(state)\(dropped)"
+        let count = applied.isEmpty ? LowtideFormat.count(page.stored, "packet")
+            : "\(page.matched.formatted()) of \(LowtideFormat.count(page.stored, "packet"))"
+        return [count, capture.running ? "on \(capture.interface ?? "every interface")" : nil,
+                capture.dropped > 0 ? "\(capture.dropped.formatted()) dropped" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var notPermitted: some View {
-        EmptyState("Packet capture is off", symbol: "lock.shield",
-                   message: "Reading packets needs the capture devices (/dev/bpf*), which macOS opens only to an administrator. The live map works without them; packet details, DNS names and request counts need them.\n\nmacOS asks for your password once, and access lasts until the next restart. To keep it across restarts, install Wireshark with its \u{201C}Install ChmodBPF\u{201D} package.") {
-            CaptureButton()
-        }
+        EmptyState("See every packet, decoded", art: "network", message: "Asks for your password once per restart.") { CaptureButton() }
     }
 
     private var filterBar: some View {
@@ -116,8 +114,8 @@ struct PacketsPage: View {
                         .help("Filter: \(value)")
                 }
                 Spacer(minLength: Space.md)
-                Text("Every word must match. \(Text("-").font(.mono(.xxs))) excludes, commas mean any of. Keys: \(Text("host: app: port: proto: len> len< in out").font(.mono(.xxs)))")
-                    .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1).truncationMode(.head)
+                IconButton("questionmark.circle", help: "Filter words") { help = true }
+                    .popover(isPresented: $help, arrowEdge: .bottom) { FilterGuide() }
             }
         }
         .padding(.horizontal, Space.page + 4)
@@ -146,14 +144,19 @@ struct PacketsPage: View {
     @ViewBuilder
     private var list: some View {
         if page.rows.isEmpty {
-            EmptyState(applied.isEmpty ? "No packets" : "Nothing matches", symbol: "waveform.path.ecg",
-                       message: model.overview.capture.running ? "No packet matches yet." : "Start a capture to fill this view.")
+            if applied.isEmpty {
+                EmptyState(model.overview.capture.running ? "Listening…" : "No packets", art: "network")
+            } else {
+                EmptyState("Nothing matches", symbol: "line.3.horizontal.decrease") {
+                    Button("Clear Filter") { filter = "" }.buttonStyle(.secondary)
+                }
+            }
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(page.rows) { packet in
-                            PacketLine(packet: packet, selected: packet.seq == selected, privacy: privacy) {
+                            PacketLine(packet: packet, selected: packet.seq == selected) {
                                 selected = packet.seq
                                 follow = false
                             }
@@ -184,7 +187,6 @@ private struct PacketLine: View {
     @Environment(\.palette) private var palette
     let packet: PacketRow
     let selected: Bool
-    let privacy: Bool
     let onSelect: () -> Void
     @State private var hovering = false
 
@@ -194,15 +196,15 @@ private struct PacketLine: View {
         HStack(spacing: Space.md) {
             Text(NetFormat.clock(packet.t)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink4.color).frame(width: 60, alignment: .leading)
             direction.frame(width: 14)
-            Text(packet.process ?? "—").font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).frame(width: 104, alignment: .leading)
-            Text("\(privacy ? "•••••" : src) \(Text("→").foregroundStyle(palette.ink4.color)) \(privacy ? "•••••" : dst)")
-                .font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+            Text(packet.process.map(ProgramNames.title) ?? "—").font(.ui(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).frame(width: 104, alignment: .leading)
+            Text("\(src) \(Text("→").foregroundStyle(palette.ink4.color)) \(dst)")
+                .font(.mono(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle).privacyBlur()
                 .frame(maxWidth: .infinity, alignment: .leading)
             // Plain HTTP travels unencrypted: the one protocol worth a second look.
             Text(packet.app.isEmpty ? packet.proto : packet.app).font(.ui(.xs))
                 .foregroundStyle((packet.app == "HTTP" ? palette.warn : palette.ink2).color).frame(width: 56, alignment: .leading)
             Text(String(packet.length)).font(.mono(.xxs)).monospacedDigit().foregroundStyle(palette.ink3.color).frame(width: 44, alignment: .trailing)
-            Text(packet.info).font(.ui(.xs)).foregroundStyle(palette.ink.color).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(packet.info).font(.ui(.xs)).foregroundStyle(palette.ink.color).lineLimit(1).privacyBlur().frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, Space.sm)
         .frame(height: 30)
@@ -238,6 +240,27 @@ private struct PacketLine: View {
     }
 }
 
+/// The filter's words, one per line.
+private struct FilterGuide: View {
+    @Environment(\.palette) private var palette
+    private static let words = [
+        ("tls dns http", "Protocols"), ("app:chrome", "By app"), ("host:github", "By name or address"), ("port:443,80", "Either port"),
+        ("in  out", "Direction"), ("len>1000", "Size"), ("-mdns", "Leave out"),
+    ]
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: Space.xl, verticalSpacing: 6) {
+            ForEach(Self.words, id: \.0) { word, meaning in
+                GridRow {
+                    Text(word).font(.mono(.xs)).foregroundStyle(palette.ink.color).textSelection(.enabled)
+                    Text(meaning).font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                }
+            }
+        }
+        .padding(Space.lg)
+    }
+}
+
 /// One packet's layers and its first bytes.
 private struct PacketDetailPane: View {
     @Environment(\.palette) private var palette
@@ -268,7 +291,7 @@ private struct PacketDetailPane: View {
                                             GridRow {
                                                 Text(field.name).foregroundStyle(palette.ink3.color).frame(width: 112, alignment: .leading)
                                                 Text(field.value).foregroundStyle(palette.ink.color).lineLimit(1).truncationMode(.middle)
-                                                    .textSelection(.enabled).help(field.value)
+                                                    .textSelection(.enabled).help(field.value.masked).privacyBlur()
                                             }
                                             .font(.ui(.xs))
                                         }
@@ -288,7 +311,7 @@ private struct PacketDetailPane: View {
                         }
                         ScrollView([.vertical, .horizontal]) {
                             Text(dump.joined(separator: "\n")).font(.mono(.xxs)).foregroundStyle(palette.ink2.color)
-                                .textSelection(.enabled).fixedSize().padding(.horizontal, Space.md).padding(.vertical, Space.sm)
+                                .textSelection(.enabled).fixedSize().privacyBlur().padding(.horizontal, Space.md).padding(.vertical, Space.sm)
                         }
                         .background(palette.fill.color, in: .rect(cornerRadius: Radius.md))
                     }

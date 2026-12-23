@@ -5,7 +5,6 @@ import SwiftUI
 /// minutes, sortable by any column.
 struct ConnectionsView: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     private var model = NetworkModel.shared
     let onLock: (String) -> Void
     @State private var all: [NetConn] = []
@@ -49,10 +48,14 @@ struct ConnectionsView: View {
             .padding(.vertical, Space.sm)
             let rows = rows
             if rows.isEmpty {
-                EmptyState(loaded ? "No connections" : "Reading connections", symbol: "point.3.connected.trianglepath.dotted",
-                           message: !loaded ? "Reading every socket on this Mac…"
-                           : !query.trimmingCharacters(in: .whitespaces).isEmpty ? "Nothing matches “\(query.trimmingCharacters(in: .whitespaces))”."
-                           : show == .all ? "No app has opened a connection yet." : "None right now. Try another filter.")
+                if loaded {
+                    let filtered = !query.trimmingCharacters(in: .whitespaces).isEmpty
+                    EmptyState(filtered ? "Nothing matches" : "No connections", symbol: "point.3.connected.trianglepath.dotted") {
+                        if filtered { Button("Clear Filter") { query = "" }.buttonStyle(.secondary) }
+                    }
+                } else {
+                    SkeletonRows(count: 12, rowHeight: 40).frame(maxHeight: .infinity, alignment: .top)
+                }
             } else {
                 table(rows)
             }
@@ -63,10 +66,10 @@ struct ConnectionsView: View {
                 model.connectionsQuery = nil
             }
             let engine = model.engine
-            while !Task.isCancelled {
-                all = await Task.detached { engine.connections() }.value
+            await LivePoll.run(every: .seconds(2)) {
+                let now = await Task.detached { engine.connections() }.value
+                if now != all { all = now }
                 loaded = true
-                try? await Task.sleep(for: .seconds(1.5))
             }
         }
         .onChange(of: model.connectionsQuery) { _, pending in
@@ -82,21 +85,23 @@ struct ConnectionsView: View {
             TableColumn("App", value: \.app) { conn in
                 HStack(spacing: 8) {
                     AppGlyph(path: conn.appPath, size: 18)
-                    Text(conn.app).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                    Text(ProgramNames.title(conn.app)).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
                 }
                 .opacity(conn.closedAt == nil ? 1 : 0.5)
+                .help(ProgramNames.raw(conn.app) ?? "")
             }
             .width(min: 110, ideal: 160)
             TableColumn("Remote", value: \.remote) { conn in
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(privacy ? "•••••" : conn.listening ? "Listening on \(conn.local):\(conn.localPort)"
+                    Text(conn.listening ? "Listening on \(conn.local):\(conn.localPort)"
                          : NetFormat.endpoint(conn.host, conn.remote, conn.remotePort))
                         .font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle)
-                    if conn.host != nil, !privacy {
+                    if conn.host != nil {
                         Text(conn.remote).font(.mono(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1).truncationMode(.middle)
                     }
                 }
-                .help(conn.remote)
+                .privacyBlur()
+                .modifier(MaskedHelp(text: conn.remote))
             }
             .width(min: 160, ideal: 280)
             TableColumn("Owner", value: \.ownerKey) { conn in
@@ -160,7 +165,7 @@ struct ConnectionsView: View {
         Divider()
         Button("Show on the Map") { onLock(conn.app) }
         if !conn.listening { Button("Show Its Packets") { showPackets("host:\(conn.remote)") } }
-        Button("Only \(conn.app)") { query = conn.app }
+        Button("Only \(ProgramNames.title(conn.app))") { query = conn.app }
     }
 }
 
