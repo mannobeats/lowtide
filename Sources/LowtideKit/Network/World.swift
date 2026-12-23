@@ -57,6 +57,24 @@ public struct WorldData: Sendable {
         return cells
     }
 
+    /// Centres of a country's land cells, to light it up on the dotted map.
+    /// Empty for one too small to own a cell.
+    public func cells(of code: String) -> [GeoPoint] {
+        if let hit = Self.countryCells.withLock({ $0[code] }) { return hit }
+        let cells = Set((points[code] ?? []).compactMap { point -> Int? in
+            let row = Int((latMax - point.lat) / step), col = Int((point.lon + 180) / step)
+            guard row >= 0, row < rows, col >= 0, col < cols else { return nil }
+            let i = row * cols + col
+            return i / 8 < land.count && land[i / 8] >> (i % 8) & 1 == 1 ? i : nil
+        }).sorted().map { i in
+            GeoPoint(lat: latMax - (Double(i / cols) + 0.5) * step, lon: -180 + (Double(i % cols) + 0.5) * step)
+        }
+        Self.countryCells.withLock { $0[code] = cells }
+        return cells
+    }
+
+    private static let countryCells = Mutex<[String: [GeoPoint]]>([:])
+
     public func name(_ code: String?) -> String {
         guard let code else { return "Unknown" }
         return countries[code]?.name ?? code
