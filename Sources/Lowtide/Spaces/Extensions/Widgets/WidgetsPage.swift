@@ -23,7 +23,7 @@ struct WidgetsPage: View {
                 }
             }
         } content: {
-            MenuBarStage(readings: readings, dark: Binding(get: { barDark ?? palette.dark }, set: { barDark = $0 }), selection: $selection)
+            WidgetStage(readings: readings, dark: Binding(get: { barDark ?? palette.dark }, set: { barDark = $0 }), selection: $selection)
             if let widget = store.widgets.first(where: { $0.id == selection }) ?? store.widgets.first {
                 Inspector(widget: widget, readings: readings, selection: $selection)
             }
@@ -39,7 +39,7 @@ struct WidgetsPage: View {
 }
 
 /// The top of a desktop, with the widgets where they sit in the menu bar.
-private struct MenuBarStage: View {
+private struct WidgetStage: View {
     @Environment(\.palette) private var palette
     @Environment(\.spaceHue) private var hue
     private var store = WidgetsStore.shared
@@ -55,7 +55,7 @@ private struct MenuBarStage: View {
     }
 
     private static let zoom: CGFloat = 1.5
-    private static let gap = WidgetLayout.gap * MenuBarStage.zoom
+    private static let gap = WidgetLayout.gap * WidgetStage.zoom
 
     var body: some View {
         VStack(spacing: 0) {
