@@ -5,7 +5,6 @@ import SwiftUI
 /// the Mac, and last week's traffic when the network monitor knows it.
 struct PermissionDetail: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let app: MapApp
     @Binding var confirm: ConfirmRequest?
     let onClose: () -> Void
@@ -17,20 +16,20 @@ struct PermissionDetail: View {
                 HStack(alignment: .top, spacing: Space.md) {
                     if let path = app.path { FileIcon(path: path, size: 40) } else { GlyphTile(glyph: "apps", quiet: true) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(app.name).font(.title(.lg)).foregroundStyle(palette.ink.color).lineLimit(2)
-                        Text(app.developer ?? app.bundleID ?? "Unknown developer").font(.ui(.xs))
+                        Text(ProgramNames.title(app.name)).font(.title(.lg)).foregroundStyle(palette.ink.color).lineLimit(2)
+                        Text((app.developer ?? app.bundleID ?? "Unknown developer").masked).font(.ui(.xs))
                             .foregroundStyle(palette.ink3.color).lineLimit(1).textSelection(.enabled)
                         if app.broken, app.installed {
-                            Text("Something it starts at login is no longer on disk.").font(.ui(.xs)).foregroundStyle(palette.bad.color)
+                            Text("Starts something that's gone.").font(.ui(.xs)).foregroundStyle(palette.bad.color)
                                 .padding(.top, Space.xs)
                         }
                         if !app.installed, revocable == 0 {
-                            Text("This app isn't on the Mac any more. Only System Settings can clear what it left.")
+                            Text("App is gone. System Settings can clear the rest.")
                                 .font(.ui(.xs)).foregroundStyle(palette.ink3.color).padding(.top, Space.xs)
                         }
                         if let path = app.path {
-                            Text(privacy ? "•••" : path).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                                .lineLimit(1).truncationMode(.middle).help(path).textSelection(.enabled).padding(.top, 2)
+                            Text(Paths.tilde(path)).font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                                .lineLimit(1).truncationMode(.middle).help(path.masked).textSelection(.enabled).privacyBlur().padding(.top, 2)
                         }
                     }
                     Spacer(minLength: 0)
@@ -38,12 +37,12 @@ struct PermissionDetail: View {
                 }
                 if !app.installed, revocable > 0 {
                     HStack(spacing: Space.md) {
-                        Text("macOS keeps a deleted app's permissions. They can't be used, but you can clear them.")
+                        Text("App is gone; macOS kept its permissions.")
                             .font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                         Button("Remove All") {
                             confirm = ConfirmRequest(
                                 title: "Remove all permissions?",
-                                message: "Clears the \(revocable) permissions macOS keeps for \(app.name). If you install it again, it will have to ask again.",
+                                message: "Clears \(LowtideFormat.count(revocable, "permission")) macOS keeps for \(app.name).",
                                 confirm: "Remove Permissions") { changePermissionMap("Couldn't remove permissions") {
                                     try await PermissionActions.shared.revoke(key: app.key, service: "All")
                                 } }
@@ -53,14 +52,14 @@ struct PermissionDetail: View {
                 }
                 section("Permissions", count: app.grants.count) {
                     if app.grants.isEmpty {
-                        Text("No privacy permissions granted.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                        Text("None granted").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                     } else {
                         ForEach(app.grants, id: \.self) { grant in GrantRow(app: app, grant: grant, confirm: $confirm) }
                     }
                 }
                 section("Starts with the Mac", count: app.background.count) {
                     if app.background.isEmpty {
-                        Text("Nothing starts at login.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                        Text("Nothing").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                     } else {
                         ForEach(app.background) { item in StartupRow(item: item, confirm: $confirm) }
                     }
@@ -114,7 +113,7 @@ private struct GrantRow: View {
                 Button("Remove…") {
                     confirm = ConfirmRequest(
                         title: "Remove \(grant.label)?",
-                        message: "\(app.name) loses \(grant.label) and has to ask again the next time it needs it.",
+                        message: "\(app.name) can ask for it again.",
                         confirm: "Remove") { changePermissionMap("Couldn't remove \(grant.label)") {
                             try await PermissionActions.shared.revoke(key: app.key, service: grant.service)
                         } }
@@ -136,7 +135,6 @@ private struct GrantRow: View {
 
 private struct StartupRow: View {
     @Environment(\.palette) private var palette
-    @Environment(\.privacy) private var privacy
     let item: PermissionMap.Background
     @Binding var confirm: ConfirmRequest?
 
@@ -144,12 +142,12 @@ private struct StartupRow: View {
         let state = Self.state(item)
         HStack(alignment: .top, spacing: Space.md) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).textSelection(.enabled)
+                Text(ProgramNames.title(item.name).masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1).help(item.name.masked)
                 Text("\(Text(Self.kind(item.kind)).foregroundStyle(palette.ink3.color))\(Text(" · ").foregroundStyle(palette.ink4.color))\(Text(state.0).foregroundStyle(state.1.color(palette).color))")
                     .font(.ui(.xs))
                 if let target = item.executable ?? item.plist {
-                    Text(privacy ? "•••" : Paths.tilde(target)).font(.mono(.xxs)).foregroundStyle(palette.ink4.color)
-                        .lineLimit(1).truncationMode(.middle).help(target)
+                    Text(Paths.tilde(target)).font(.mono(.xxs)).foregroundStyle(palette.ink3.color)
+                        .lineLimit(1).truncationMode(.middle).help(target.masked).privacyBlur()
                 }
             }
             Spacer(minLength: Space.sm)
@@ -183,7 +181,7 @@ private struct StartupRow: View {
         if item.removable {
             Button("Move to Trash…") {
                 confirm = ConfirmRequest(title: "Move \(item.name) to the Trash?",
-                                         message: "\(item.name) is unloaded and its plist moves to the Trash. Put it back from the Trash to undo.",
+                                         message: "It's unloaded and its plist goes to the Trash.",
                                          confirm: "Move to Trash") {
                     changePermissionMap("Couldn't move \(item.name) to the Trash") { try await PermissionActions.shared.trashLeftover(id: item.id) }
                 }
@@ -199,7 +197,7 @@ private struct StartupRow: View {
         } else if item.kind == .openAtLogin {
             Button("Remove…") {
                 confirm = ConfirmRequest(title: "Stop opening \(item.name) at login?",
-                                         message: "Removes it from the Open at Login list. Add it back in System Settings → Login Items.",
+                                         message: "Add it back in System Settings → Login Items.",
                                          confirm: "Remove") {
                     changePermissionMap("Couldn't remove \(item.name)") { try await PermissionActions.shared.setStartup(id: item.id, on: false) }
                 }
@@ -216,8 +214,8 @@ private struct StartupRow: View {
                 } else {
                     confirm = ConfirmRequest(
                         title: "Stop \(item.name) at login?",
-                        message: "Unloads it and keeps it from starting with the Mac. Allow it again here any time."
-                            + (item.control == .admin ? " macOS asks for an administrator password." : ""),
+                        message: "It's unloaded and stays off until you allow it again."
+                            + (item.control == .admin ? " Needs an administrator password." : ""),
                         confirm: "Stop", destructive: false, action: change)
                 }
             }
@@ -243,7 +241,7 @@ private struct TrafficFacts: View {
                 }
             }
         } else {
-            Text("No traffic seen under this name in the last 7 days.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+            Text("No traffic seen").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
         }
     }
 }

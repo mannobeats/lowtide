@@ -4,7 +4,7 @@ import SwiftUI
 /// The Protection space's hooks into the app: background work started once at
 /// launch and stopped at quit, its self-test steps, and its menu commands.
 ///
-/// Always on, cheap when idle: the run engine samples the process table
+/// Always on, cheap when idle: the run engine looks for new processes
 /// twice a second (four times while it follows something) and watches
 /// files only while a run is going; the decoy poll runs every three
 /// seconds and only while decoys are planted; reported secrets are
@@ -44,14 +44,15 @@ enum ProtectionLifecycle {
                 change: { status in Task { @MainActor in ProtectionModel.shared.apply(status) } })
         }
         // The map (without asking System Events) for Home and the badges,
-        // once the launch has settled; network threats once a minute.
+        // once the launch has settled and then twice an hour; network
+        // threats once a minute.
         background = Task {
             try? await Task.sleep(for: .seconds(20))
             await model.loadPermissions(full: false)
             while !Task.isCancelled {
                 await model.reloadNetwork()
                 try? await Task.sleep(for: .seconds(60))
-                await model.loadPermissions(full: false)
+                await model.loadPermissions(full: false, age: 1800)
             }
         }
         StatusMenu.providers.append {
