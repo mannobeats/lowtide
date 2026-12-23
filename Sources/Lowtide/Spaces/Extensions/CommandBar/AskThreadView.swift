@@ -40,37 +40,34 @@ struct AskThreadView: View {
         proxy.scrollTo(last, anchor: .bottom)
     }
 
-    /// Suggestions for the lookups that can answer them.
-    static let suggestions: [(String, String)] = [
-        ("How much disk space is free?", "disk_space"),
-        ("What's listening on my ports?", "local_services"),
-        ("How's my battery?", "battery"),
-        ("How long has this Mac been up?", "uptime"),
-        ("What uploaded the most this week?", "network_usage"),
-        ("Anything suspicious today?", "recent_events"),
-        ("What did my last npm install do?", "command_runs"),
-        ("Which countries did my apps reach today?", "countries_reached"),
-        ("What happened while I was away?", "away_briefings"),
-        ("Any app updates waiting?", "app_updates"),
+    struct Suggestion: Identifiable {
+        let question: String
+        /// The lookup that can answer it: shown only when there is one.
+        let tool: String
+        let glyph: String
+        var id: String { tool }
+    }
+
+    static let suggestions = [
+        Suggestion(question: "How much disk space is free?", tool: "disk_space", glyph: "cleanup"),
+        Suggestion(question: "Which app sent the most this week?", tool: "network_usage", glyph: "network"),
+        Suggestion(question: "Anything suspicious today?", tool: "recent_events", glyph: "protection"),
+        Suggestion(question: "What’s listening on my ports?", tool: "local_services", glyph: "developer"),
+        Suggestion(question: "Any app updates waiting?", tool: "app_updates", glyph: "apps"),
+        Suggestion(question: "How’s my battery?", tool: "battery", glyph: "system"),
+        Suggestion(question: "What happened while I was away?", tool: "away_briefings", glyph: "home"),
+        Suggestion(question: "Which countries did my apps reach?", tool: "countries_reached", glyph: "network"),
     ]
 
     private var welcome: some View {
         let wired = Set(AskTools.wired.map(\.name))
-        return VStack(alignment: .leading, spacing: Space.md) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Ask about this Mac").font(.ui(.base, .medium)).foregroundStyle(palette.ink.color)
-                Text("Plain questions, answered from Lowtide’ own records. Nothing leaves the Mac.")
-                    .font(.ui(.sm)).foregroundStyle(palette.ink3.color)
-            }
-            FlowLayout(spacing: 6) {
-                ForEach(Self.suggestions.filter { wired.contains($0.1) }.map(\.0), id: \.self) { suggestion in
-                    Button { conversation.ask(suggestion) } label: {
-                        Text(suggestion).font(.ui(.xs)).foregroundStyle(palette.ink2.color)
-                            .padding(.horizontal, Space.md).frame(height: 26)
-                            .background(palette.fill.color, in: .capsule)
-                            .overlay(Capsule().strokeBorder(palette.line.color))
-                    }
-                    .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            Text("Ask about this Mac").font(.title(.lg)).foregroundStyle(palette.ink.color)
+                .padding(.horizontal, Space.sm)
+                .padding(.bottom, Space.xs)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.sm), GridItem(.flexible(), spacing: Space.sm)], spacing: Space.sm) {
+                ForEach(Self.suggestions.filter { wired.contains($0.tool) }) { suggestion in
+                    SuggestionCard(suggestion: suggestion) { conversation.ask(suggestion.question) }
                 }
             }
         }
@@ -78,7 +75,7 @@ struct AskThreadView: View {
 
     private func unavailable(_ reason: String) -> some View {
         VStack(spacing: Space.xs) {
-            Text("The on-device assistant isn’t available").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
+            Text("Ask needs Apple Intelligence").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
             Text(reason).font(.ui(.xs)).foregroundStyle(palette.ink3.color).multilineTextAlignment(.center).frame(maxWidth: 380)
             if reason.contains("System Settings") {
                 Button("Open Apple Intelligence Settings") {
@@ -90,6 +87,26 @@ struct AskThreadView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Space.xxl + Space.sm)
+    }
+}
+
+private struct SuggestionCard: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.spaceHue) private var hue
+    let suggestion: AskThreadView.Suggestion
+    let ask: () -> Void
+
+    var body: some View {
+        Button(action: ask) {
+            HStack(spacing: Space.md) {
+                NavIcon(suggestion.glyph, size: 16).foregroundStyle(palette.place(hue).color)
+                Text(suggestion.question).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.md)
+            .frame(height: 44)
+        }
+        .buttonStyle(CardButtonStyle(radius: Radius.md))
     }
 }
 
@@ -105,8 +122,8 @@ private struct ExchangeView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Spacer(minLength: 80)
-                Text(exchange.question)
-                    .font(.ui(.sm)).foregroundStyle(palette.ink.color)
+                Text(exchange.question.masked)
+                    .font(.ui(.md)).foregroundStyle(palette.ink.color)
                     .padding(.horizontal, 14).padding(.vertical, Space.sm)
                     .background(palette.brandSoft.color, in: UnevenRoundedRectangle(
                         topLeadingRadius: Radius.lg, bottomLeadingRadius: Radius.lg, bottomTrailingRadius: 3, topTrailingRadius: Radius.lg))
@@ -115,13 +132,13 @@ private struct ExchangeView: View {
             if !exchange.lookups.isEmpty { lookups }
             if exchange.state == .looking, exchange.answer.isEmpty { Thinking(since: exchange.startedAt) }
             if !exchange.answer.isEmpty {
-                Text(Self.markdown(exchange.answer))
-                    .font(.ui(.sm)).foregroundStyle(palette.ink2.color)
+                Text(Self.markdown(exchange.answer.masked))
+                    .font(.ui(.md)).foregroundStyle(palette.ink.color).lineSpacing(3)
                     .frame(maxWidth: 560, alignment: .leading)
                     .textSelection(.enabled)
             }
             if let error = exchange.error {
-                Text(error).font(.ui(.xs)).foregroundStyle(palette.bad.color)
+                Text(error.masked).font(.ui(.xs)).foregroundStyle(palette.bad.color)
             }
             if let ended = exchange.endedAt { footer(ended) }
         }
@@ -142,7 +159,7 @@ private struct ExchangeView: View {
                         }
                     }
                     .frame(width: 14)
-                    Text((done ? "Checked " : "Checking ") + AskTools.line(lookup.name, lookup.arguments))
+                    Text((done ? "Checked " : "Checking ") + AskTools.line(lookup.name, lookup.arguments).masked)
                         .font(.ui(.xs)).foregroundStyle((done ? palette.ink3 : palette.ink2).color).lineLimit(1)
                 }
                 .frame(height: 24)
@@ -157,7 +174,7 @@ private struct ExchangeView: View {
     private func footer(_ ended: Date) -> some View {
         let seconds = String(format: "%.1f", ended.timeIntervalSince(exchange.startedAt))
         return HStack(spacing: Space.xs) {
-            Text(exchange.state == .stopped ? "Stopped after \(seconds) s" : "Answered in \(seconds) s on this Mac")
+            Text(exchange.state == .stopped ? "Stopped after \(seconds) s" : "\(seconds) s, on this Mac")
                 .font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
             if !exchange.answer.isEmpty {
                 IconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
@@ -191,7 +208,7 @@ private struct Thinking: View {
                             .opacity(reduceMotion ? 0.8 : 0.35 + 0.65 * max(0, sin(elapsed * 5 - Double(i) * 0.8)))
                     }
                 }
-                Text("Thinking on this Mac").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("Thinking").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 Text(String(format: "%.1f s", elapsed)).font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
             }
         }

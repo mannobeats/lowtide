@@ -5,7 +5,7 @@ import SwiftUI
 /// space that owns the data; until then the bar simply has none of it.
 enum CommandBarHooks {
     /// Keep awake, brightness, extra brightness, microphone, sound output,
-    /// colour picker (System's tools).
+    /// color picker (System's tools).
     static var quickControls: any QuickControls = NoQuickControls()
 
     /// A saved server the bar connects to in a terminal tab (Remote › Hosts).
@@ -49,6 +49,9 @@ final class BarData {
     var watch: CommandBarHooks.WatchFacts?
     /// Bumped whenever any of the above changes, so rows rebuild once.
     private(set) var version = 0
+    /// Bumped by each opening: Lowtide's own rows are made once per opening.
+    private(set) var opening = 0
+    private(set) var processesVersion = 0
 
     private var loadedOnce = false
     private var loadingEmoji = false
@@ -59,6 +62,7 @@ final class BarData {
         running = RunningApps.list()
         hosts = CommandBarHooks.hosts()
         watch = CommandBarHooks.watchFacts()
+        opening += 1
         version += 1
         if !loadedOnce {
             loadedOnce = true
@@ -74,6 +78,7 @@ final class BarData {
         }
         Task {
             let apps = await AppIndex.shared.list()
+            guard apps != self.apps else { return }
             self.apps = apps
             self.version += 1
         }
@@ -84,6 +89,7 @@ final class BarData {
         }
         Task {
             let quick = await CommandBarHooks.quickControls.state()
+            guard quick != self.quick else { return }
             self.quick = quick
             self.version += 1
         }
@@ -108,12 +114,14 @@ final class BarData {
             let processes = Processes.own()
             await MainActor.run {
                 self.processes = processes
+                self.processesVersion += 1
                 self.version += 1
             }
         }
         Task {
             let listeners = await LocalServices.list()
             self.listeners = listeners
+            self.processesVersion += 1
             self.version += 1
         }
     }
@@ -121,6 +129,7 @@ final class BarData {
     func refreshQuick() {
         Task {
             let quick = await CommandBarHooks.quickControls.state()
+            guard quick != self.quick else { return }
             self.quick = quick
             self.version += 1
         }
@@ -158,7 +167,7 @@ final class AskConversation {
 
     func checkAvailability() {
         availability = AskEngine.availability()
-        if availability?.available == true { Task { await AskEngine.shared.prewarm() } }
+        if availability?.available == true { Task { [conversation] in await AskEngine.shared.prewarm(conversation) } }
     }
 
     func ask(_ text: String) {

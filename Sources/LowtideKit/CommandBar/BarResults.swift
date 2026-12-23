@@ -246,7 +246,7 @@ public struct BarSearch {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard let match = trimmed.firstMatch(of: /^(.*\S)\s+(\d{1,4})%?$/) else { return (query, nil) }
         let text = Ranking.fold(String(match.1))
-        let numeric = rows.contains { $0.number != nil && Ranking.textMatch(text, Ranking.Candidate(title: $0.title, keywords: $0.keywords)) != nil }
+        let numeric = rows.contains { $0.number != nil && Ranking.textMatch(text, $0.candidate ?? Ranking.Candidate(title: $0.title, keywords: $0.keywords)) != nil }
         return numeric ? (String(match.1), Int(match.2)) : (query, nil)
     }
 }

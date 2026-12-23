@@ -56,8 +56,10 @@ final class CommandBarModel {
     private(set) var query = ""
     private(set) var category: BarCategory?
     var mode: Mode = .search {
-        didSet { recompute() }
+        // The list follows the query and the view, not the mode.
+        didSet { if listed?.query != query || listed?.category != category { recompute() } }
     }
+    @ObservationIgnored private var listed: (query: String, category: BarCategory?)?
     private(set) var list = BarResults()
     private(set) var selectedIndex = 0
     private var selectedID: String?
@@ -77,11 +79,6 @@ final class CommandBarModel {
     private var resume = 100
     /// Where the next opening lands (the Colors view after a pick).
     var pendingCategory: BarCategory?
-    private var baseRows: [String: [BarRow]] = [:]
-    /// The emoji rows (about two thousand) and what they were built from.
-    private var emojiRows: [BarRow] = []
-    private var emojiShape: (Int, SkinTone) = (-1, .none)
-    private var baseVersion = -1
     private var files: [FileSearch.Hit] = []
     private var fileTask: Task<Void, Never>?
     private var scriptOutput: String?
@@ -199,7 +196,7 @@ final class CommandBarModel {
         resolveSelection()
     }
 
-    /// A colour came back from the picker: the Colors view, its HEX already copied.
+    /// A color came back from the picker: the Colors view, its HEX already copied.
     func picked(_ hex: String) {
         prefs.addColor(hex)
         CommandBarPanel.shared.model.pendingCategory = .source(.colors)
@@ -210,61 +207,128 @@ final class CommandBarModel {
 
     private func off(_ source: BarSource) -> Bool { !prefs.isOn(source) }
 
-    /// Rows that don't depend on the query, rebuilt when the data or the
-    /// settings that shape them change.
-    private func rebuildBase() {
-        let p = prefs
-        if emojiShape != (data.emoji.count, p.skinTone) {
-            emojiShape = (data.emoji.count, p.skinTone)
-            emojiRows = BarRows.emoji(data.emoji, tone: p.skinTone, self).map { $0.candidate == nil ? $0.indexed() : $0 }
-        }
-        baseRows = [
-            "extensions": BarRows.extensions(self),
-            "tools": BarRows.tools(data.quick, self),
-            "system": BarRows.system(data.facts, self),
-            "answers": BarRows.facts(data.facts, watch: data.watch),
-            "folders": BarRows.folders(data.folders, self),
-            "apps": BarRows.apps(data.apps, running: data.running, self),
-            "panes": BarRows.panes(data.panes, self),
-            "quit": BarRows.quit(data.running, self),
-            "processes": BarRows.processes(data.processes, listeners: data.listeners, self),
-            "colors": data.quick == nil ? [] : BarRows.colors(p.colors, self),
-        ].mapValues { $0.map { $0.candidate == nil ? $0.indexed() : $0 } }
-        baseRows["emoji"] = emojiRows
-        baseVersion = data.version
+    /// The rows that don't depend on the query, each made again only when
+    /// what it's made from changes: a key press then only ranks.
+    @ObservationIgnored private var base = Base()
+
+    private struct Base {
+        /// What the rows below were made from.
+        var version = -1, opening = -1, processes = -1
+        var tone: SkinTone?
+        var colors: [String]?
+        var emojiCount = -1
+        var apps: [LaunchableApp]?, running: [RunningApp]?
+        var facts: MacFacts?, quick: QuickControlsState?
+        var panes: [SettingsPane]?, folders: [StandardFolders.Folder]?
+
+        var rows: [BarSource: [BarRow]] = [:]
+        var tools: [BarRow] = []
+        /// Everything searchable before and after the rows the query shapes.
+        var head: [BarRow] = [], tail: [BarRow] = []
+        var middle: [BarRow] = []
+        /// Which extensions have something to show, for the chips.
+        var filled: Set<BarCategory> = []
     }
 
-    private var lastShape: (SkinTone, [String], Int) = (.none, [], -1)
+    private func refreshBase() {
+        let p = prefs
+        if base.tone != p.skinTone || base.emojiCount != data.emoji.count {
+            base.tone = p.skinTone
+            base.emojiCount = data.emoji.count
+            base.rows[.emoji] = BarRows.emoji(data.emoji, tone: p.skinTone, self)
+        }
+        let picked = base.colors != p.colors
+        guard picked || base.version != data.version else { return }
+        func ready(_ rows: [BarRow]) -> [BarRow] { rows.map { $0.candidate == nil ? $0.indexed() : $0 } }
+        // Lowtide's own pages and actions, and the saved hosts: once per opening.
+        if base.opening != data.opening {
+            base.opening = data.opening
+            base.rows[.lowtide] = ready(BarRows.lowtide(self, hosts: data.hosts))
+            base.head = ready(BarRows.extensions(self))
+        }
+        if picked || base.quick != data.quick || base.version < 0 {
+            base.tools = ready(BarRows.tools(data.quick, self))
+            for source in [BarSource.awake, .display, .sound] { base.rows[source] = base.tools.filter { $0.source == source } }
+            base.rows[.colors] = data.quick == nil ? [] : ready(BarRows.colors(p.colors, self))
+        }
+        if base.facts != data.facts || base.rows[.system] == nil { base.rows[.system] = ready(BarRows.system(data.facts, self)) }
+        if base.folders != data.folders { base.rows[.folders] = ready(BarRows.folders(data.folders, self)) }
+        if base.apps != data.apps || base.running != data.running {
+            base.rows[.apps] = ready(BarRows.apps(data.apps, running: data.running, self))
+        }
+        if base.panes != data.panes { base.rows[.macSettings] = ready(BarRows.panes(data.panes, self)) }
+        if base.running != data.running { base.rows[.quit] = ready(BarRows.quit(data.running, self)) }
+        if base.processes != data.processesVersion {
+            base.processes = data.processesVersion
+            base.rows[.processes] = ready(BarRows.processes(data.processes, listeners: data.listeners, self))
+        }
+        // The time and the network's rates are never the same twice.
+        base.rows[.answers] = ready(BarRows.facts(data.facts, watch: data.watch))
+        base.colors = p.colors
+        base.quick = data.quick
+        base.facts = data.facts
+        base.folders = data.folders
+        base.apps = data.apps
+        base.running = data.running
+        base.panes = data.panes
+        base.version = data.version
+        base.middle = base.tools + (base.rows[.system] ?? []) + (base.rows[.answers] ?? [])
+        base.tail = (base.rows[.folders] ?? []) + (base.rows[.apps] ?? []) + (base.rows[.macSettings] ?? [])
+        base.filled = Set(BarCategory.chips.filter { chip in
+            switch chip {
+            // Emoji and processes load when their view opens: their chips can't wait for rows.
+            case .source(.emoji), .source(.processes), .source(.links): true
+            case .source(let source): base.rows[source]?.isEmpty == false
+            case .tools: !base.tools.isEmpty
+            }
+        })
+    }
+
+    private func rows(in category: BarCategory, links: [BarRow], files: [BarRow]) -> [BarRow] {
+        switch category {
+        case .tools: base.tools
+        case .source(.links): links
+        case .source(.files): files
+        case .source(let source): base.rows[source] ?? []
+        }
+    }
+
+    /// The row a saved key stands for, whatever the bar lists right now.
+    func row(for key: String) -> BarRow? {
+        refreshBase()
+        return (base.rows[.lowtide] ?? []).first { $0.stableKey == key } ?? base.head.first { $0.stableKey == key }
+            ?? base.middle.first { $0.stableKey == key } ?? base.tail.first { $0.stableKey == key }
+            ?? BarRows.links(prefs.links, query: "", self).first { $0.stableKey == key }
+            ?? base.rows[.emoji]?.first { $0.stableKey == key }
+    }
+
+    /// What the Command bar page offers to add to Quick access.
+    var pinChoices: (apps: [BarRow], tools: [BarRow], pages: [BarRow]) {
+        refreshBase()
+        let pins = Set(prefs.pins)
+        func free(_ rows: [BarRow]) -> [BarRow] { rows.filter { !pins.contains($0.stableKey) } }
+        let controls: Set = ["action.darkMode", "action.lockScreen", "action.emptyTrash", "action.sleep"]
+        return (free(base.rows[.apps]?.filter(\.active) ?? []),
+                free(base.tools.filter { $0.group != nil } + (base.rows[.system] ?? []).filter { controls.contains($0.id) }),
+                free((base.rows[.lowtide] ?? []).filter { $0.id.hasPrefix("lowtide.page:") }))
+    }
 
     func recompute() {
-        let shape = (prefs.skinTone, prefs.colors, data.version)
-        if shape != lastShape {
-            lastShape = shape
-            rebuildBase()
-        }
-        let base = baseRows
-        let ours = BarRows.lowtide(self, query: query, hosts: data.hosts)
-        let links = BarRows.links(prefs.links, query: query, self)
-        let catalog = (base["extensions"] ?? []) + ours + (base["tools"] ?? []) + (base["system"] ?? []) + (base["answers"] ?? [])
-            + links + (base["folders"] ?? []) + (base["apps"] ?? []) + (base["panes"] ?? [])
-        let tools = base["tools"] ?? []
-        let byCategory: [BarCategory: [BarRow]] = [
-            .source(.answers): base["answers"] ?? [], .source(.apps): base["apps"] ?? [],
-            .source(.awake): tools.filter { $0.source == .awake }, .source(.colors): base["colors"] ?? [],
-            .source(.display): tools.filter { $0.source == .display }, .source(.emoji): base["emoji"] ?? [],
-            .source(.files): BarRows.files(files, self), .source(.folders): base["folders"] ?? [], .source(.links): links,
-            .source(.macSettings): base["panes"] ?? [], .source(.processes): base["processes"] ?? [], .source(.quit): base["quit"] ?? [],
-            .source(.sound): tools.filter { $0.source == .sound }, .source(.system): base["system"] ?? [], .tools: tools,
-            .source(.lowtide): ours,
-        ]
-        if query.hasPrefix(":") || prefs.pins.contains(where: { $0.hasPrefix("emoji.") }) { data.wantEmoji() }
+        listed = (query, category)
+        let p = prefs
+        if query.hasPrefix(":") || p.pins.contains(where: { $0.hasPrefix("emoji.") }) { data.wantEmoji() }
+        refreshBase()
+        let links = BarRows.links(p.links, query: query, self)
+        let found = files.isEmpty ? [] : BarRows.files(files, self)
+        // Extensions, Lowtide, tools, system, facts, your shortcuts, then the rest.
+        let catalog = base.head + BarRows.question(query, self) + (base.rows[.lowtide] ?? []) + base.middle + links + base.tail
 
-        split = BarSearch.splitNumber(query, rows: catalog)
+        split = BarSearch.splitNumber(query, rows: base.middle)
         var pools = BarPools()
         pools.catalog = catalog
-        pools.emoji = base["emoji"] ?? []
-        pools.quit = base["quit"] ?? []
-        pools.files = category == nil && !off(.files) ? BarRows.files(files, self) : []
+        pools.emoji = base.rows[.emoji] ?? []
+        pools.quit = base.rows[.quit] ?? []
+        pools.files = category == nil && !off(.files) ? found : []
         if category == nil, !off(.calculator), !query.hasPrefix(":") {
             pools.answer = Answers.answer(query).map(BarRows.answer)
         }
@@ -272,20 +336,22 @@ final class CommandBarModel {
         if trimmed.count > 3, !trimmed.contains(" "), let url = Answers.webAddress(trimmed) { pools.url = BarRows.url(url, self) }
         if let scriptOutput, !scriptOutput.isEmpty { pools.script = BarRows.scriptAnswer(scriptOutput) }
 
-        let active = category.map { (label: $0.label, rows: byCategory[$0] ?? []) }
-        var found = BarSearch(prefs: prefs, habits: settings.habits).results(split.text, category: active, pools: pools)
+        let active = category.map { (label: $0.label, rows: rows(in: $0, links: links, files: found)) }
+        var results = BarSearch(prefs: p, habits: settings.habits).results(split.text, category: active, pools: pools)
         // "awake 90": the row that takes the number goes first.
         if split.argument != nil {
-            found.rows = found.rows.filter { $0.number != nil } + found.rows.filter { $0.number == nil }
+            results.rows = results.rows.filter { $0.number != nil } + results.rows.filter { $0.number == nil }
         }
-        list = found
-        // Emoji and processes load when their view opens, so their chips
-        // can't wait for rows.
-        let lazy: Set<BarCategory> = [.source(.emoji), .source(.processes)]
-        chips = BarCategory.chips.filter { chip in
-            if lazy.contains(chip), case .source(let source) = chip { return prefs.isOn(source) }
-            return (byCategory[chip] ?? []).contains { prefs.isOn($0.source) }
+        list = results
+        let shown = BarCategory.chips.filter { chip in
+            guard base.filled.contains(chip) else { return false }
+            switch chip {
+            case .tools: return base.tools.contains { p.isOn($0.source) }
+            case .source(.links): return p.isOn(.links) && !links.isEmpty
+            case .source(let source): return p.isOn(source)
+            }
         }
+        if shown != chips { chips = shown }
         resolveSelection()
     }
 
@@ -426,10 +492,13 @@ final class CommandBarModel {
     }
 
     func run(_ row: BarRow?, argument: Int? = nil) {
-        let argument = argument ?? split.argument
         guard let row else {
             if !query.isEmpty { setQuery("") }
             return
+        }
+        // "volume 400" is as loud as it goes, not an error.
+        let argument = (argument ?? split.argument).map { value in
+            row.number.map { min(max(value, $0.lowerBound), $0.upperBound) } ?? value
         }
         if let slider = row.slider, argument == nil {
             // Opening it turns it on, at the level it had when it was last on.
@@ -749,8 +818,7 @@ final class CommandBarModel {
             if row.answer || row.copy != nil { return "Copy" }
             if row.keepsOpen { return "Open" }
             switch row.source {
-            case .apps: return "Open Application"
-            case .folders, .files: return "Open"
+            case .apps, .folders, .files: return "Open"
             default: return "Run"
             }
         default: return nil

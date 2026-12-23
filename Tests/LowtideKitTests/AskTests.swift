@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FoundationModels
+import Synchronization
 import Testing
 @testable import LowtideKit
 
@@ -177,6 +178,24 @@ import Testing
             == NSRect(x: 0, y: 0, width: 25, height: 20))
         #expect(DragAssistant.overlap(NSRect(x: 0, y: 0, width: 10, height: 10), NSRect(x: 20, y: 0, width: 10, height: 10)) == 0)
         #expect(DragAssistant.overlap(NSRect(x: 0, y: 0, width: 10, height: 10), NSRect(x: 5, y: 5, width: 10, height: 10)) == 25)
+    }
+
+    /// A question asked while one is still winding down waits for it.
+    @Test func answersOneQuestionAtATime() async {
+        let turns = Turns(), log = Mutex<[String]>([])
+        let first = Task {
+            await turns.next {
+                log.withLock { $0.append("first in") }
+                // Cancelled, it still takes a moment to stop.
+                try? await Task.sleep(for: .seconds(5))
+                await Task.detached { try? await Task.sleep(for: .milliseconds(60)) }.value
+                log.withLock { $0.append("first out") }
+            }
+        }
+        while log.withLock({ $0.isEmpty }) { await Task.yield() }
+        first.cancel()
+        await turns.next { log.withLock { $0.append("second in") } }
+        #expect(log.withLock { $0 } == ["first in", "first out", "second in"])
     }
 
     @Test func readsPermissionsWithoutAsking() async {

@@ -2,11 +2,15 @@ import AppKit
 import LowtideKit
 import SwiftUI
 
-/// Extensions › Command bar: the shortcut and the look, Quick access, the
-/// bar's own extensions, and what it learned.
+/// Extensions › Command bar: the bar as it opens, arranged in place, then
+/// its shortcut and look, its extensions, and what it learned.
 struct CommandBarPage: View {
+    private var settings = BarSettings.shared
+
     var body: some View {
-        ExtensionHeader(.commandbar) { CommandBarSettings() }
+        ExtensionHeader(.commandbar, title: settings.prefs.hotkeyEnabled ? "\(settings.prefs.hotkey.label) opens it anywhere" : nil) {
+            CommandBarSettings()
+        }
     }
 }
 
@@ -18,101 +22,224 @@ private struct CommandBarSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
-            Pane("Shortcut and look") {
-                Button("Open the Bar") { CommandBarPanel.shared.show() }.buttonStyle(.lowtide(.quiet, size: .small))
-            } content: {
-                SettingRow("Keyboard shortcut", hint: "Opens the bar over any app") {
-                    ShortcutSetup {
-                        Toggle("Use the keyboard shortcut", isOn: $settings.prefs.hotkeyEnabled).labelsHidden().toggleStyle(.switch)
-                            .controlSize(.small).help("Use the keyboard shortcut")
-                    }
+            BarStage()
+            PrefsGroup("Opens with") {
+                ShortcutRows(switchable: true)
+                PrefsRow("Glass") {
+                    Slider(value: Binding(get: { Double(settings.prefs.glass) }, set: { settings.prefs.glass = Int($0) }), in: 0...100)
+                        .controlSize(.small)
+                        .frame(width: 180)
+                        .accessibilityLabel("Glass")
+                        .accessibilityValue("\(settings.prefs.glass)%")
+                        .help("From frosted to clear")
                 }
-                Hairline(inset: Space.lg)
-                SettingRow("Glass", hint: "How much of what's behind shows through") {
-                    HStack(spacing: Space.sm) {
-                        Text("Frosted").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                        Slider(value: Binding(get: { Double(settings.prefs.glass) }, set: { settings.prefs.glass = Int($0) }),
-                               in: 0...100, step: 5)
-                            .frame(width: 180)
-                            .accessibilityLabel("Glass")
-                        Text("Clear").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                        Text("\(settings.prefs.glass)%").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
-                            .frame(width: 34, alignment: .trailing)
-                    }
-                }
-                Hairline(inset: Space.lg)
-                SettingRow("Compact", hint: "Only the field until you type") {
-                    Toggle("Compact", isOn: $settings.prefs.compact).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                PrefsRow("Compact", hint: "Only the field until you type") {
+                    PrefsSwitch("Compact", isOn: $settings.prefs.compact)
                 }
             }
-            QuickAccessPane()
-            extensionsPane
-            Pane("Learned") {
-                SettingRow("Names and hidden rows", hint: "\(settings.prefs.aliases.count) names · \(settings.prefs.hidden.count) hidden") {
-                    Button("Review…") { reviewing = true }.buttonStyle(.lowtide(.secondary, size: .small))
+            VStack(alignment: .leading, spacing: 6) {
+                GroupHeading("Finds")
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.sm), count: 4), spacing: Space.sm) {
+                    ForEach(BarExtension.catalog) { ext in
+                        ExtensionTile(ext: ext, on: settings.prefs.isOn(ext.id)) { settings.prefs.toggle(ext.id) } open: { sheet = ext }
+                    }
                 }
-                Hairline(inset: Space.lg)
-                SettingRow("What you use most", hint: "The bar learns what you pick after typing what") {
+            }
+            PrefsGroup("Learned") {
+                PrefsRow("Your names and hidden rows") {
+                    let count = settings.prefs.aliases.count + settings.prefs.hidden.count
+                    if count == 0 {
+                        Text("None").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                    } else {
+                        Button("Review \(count)…") { reviewing = true }.buttonStyle(.lowtide(.secondary, size: .small))
+                    }
+                }
+                PrefsRow("What you use most", hint: "It puts what you pick first") {
                     Button("Forget") {
                         settings.prefs.forget()
                         settings.habits.forget()
                         Toasts.shared.show("The bar forgot what you use most")
                     }
-                    .buttonStyle(.lowtide(.quiet, size: .small))
+                    .buttonStyle(.lowtide(.secondary, size: .small))
                     .disabled(settings.prefs.usage.isEmpty)
                 }
             }
         }
         .sheet(item: $sheet) { BarExtensionSheet(ext: $0) }
         .sheet(isPresented: $reviewing) { RememberedSheet() }
-    }
-
-    private var extensionsPane: some View {
-        let on = BarExtension.catalog.filter { settings.prefs.isOn($0.id) }.count
-        return Pane("Extensions") {
-            Text("\(on) of \(BarExtension.catalog.count) on").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink3.color)
-        } content: {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                ForEach(BarExtension.Category.allCases, id: \.self) { category in
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        GroupHeading(category.rawValue)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: Space.sm)], spacing: Space.sm) {
-                            ForEach(BarExtension.catalog.filter { $0.category == category }) { ext in
-                                ExtensionTile(ext: ext, on: settings.prefs.isOn(ext.id)) { settings.prefs.toggle(ext.id) } open: { sheet = ext }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding([.horizontal, .bottom], Space.lg)
-        }
+        .onAppear { BarData.shared.refresh() }
     }
 }
 
-/// A setting: its name and a line under it on the left, the control on the right.
-struct SettingRow<Control: View>: View {
+/// The bar as it opens: Quick access, in the order ⌘1–9 run it, dragged into
+/// place right here. The field opens the real one.
+private struct BarStage: View {
     @Environment(\.palette) private var palette
-    let title: String
-    var hint: String?
-    @ViewBuilder var control: Control
+    @Environment(\.spaceHue) private var hue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Bindable private var settings = BarSettings.shared
+    private var data = BarData.shared
+    @State private var dragging: String?
+    @State private var offset: CGFloat = 0
+    @State private var moved = 0
+    @State private var hovering: String?
 
-    init(_ title: String, hint: String? = nil, @ViewBuilder control: () -> Control) {
-        self.title = title
-        self.hint = hint
-        self.control = control()
-    }
+    static let rowHeight: CGFloat = 40
+    static let tries = ["18% of 240", "100 km to mi", "time in tokyo", "volume 40", ":fire"]
 
     var body: some View {
-        HStack(alignment: .center, spacing: Space.lg) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.ui(.sm)).foregroundStyle(palette.ink.color)
-                if let hint { Text(hint).font(.ui(.xs)).foregroundStyle(palette.ink3.color).fixedSize(horizontal: false, vertical: true) }
+        let shape = RoundedRectangle(cornerRadius: CommandBarPanel.radius, style: .continuous)
+        VStack(spacing: Space.md) {
+            VStack(spacing: 0) {
+                field
+                Hairline()
+                rows.padding(Space.sm)
             }
-            Spacer(minLength: Space.md)
-            control
+            .background(palette.overlay.color, in: shape)
+            .overlay { shape.strokeBorder(palette.edge) }
+            .frame(maxWidth: 560)
+            FlowLayout(spacing: 6) {
+                ForEach(Self.tries, id: \.self) { example in
+                    Button { open(typing: example) } label: { Text(example).monospacedDigit() }
+                        .buttonStyle(.lowtide(.secondary, size: .small))
+                }
+            }
+            .fixedSize()
         }
+        .padding(.vertical, Space.xl)
         .padding(.horizontal, Space.lg)
-        .padding(.vertical, Space.md)
+        .frame(maxWidth: .infinity)
+        .background { StageLight(hue: hue) }
+        .clipShape(.rect(cornerRadius: Radius.lg, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Radius.lg, style: .continuous).strokeBorder(palette.edge) }
+    }
+
+    private var field: some View {
+        Button { open(typing: nil) } label: {
+            HStack(spacing: Space.sm) {
+                Text(CommandBarPanel.shared.model.placeholder).font(.ui(.base)).foregroundStyle(palette.ink3.color).lineLimit(1)
+                Spacer(minLength: Space.sm)
+                if settings.prefs.hotkeyEnabled { KeyCap(keys: settings.prefs.hotkey.label) }
+            }
+            .padding(.horizontal, Space.lg)
+            .frame(height: 48)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .help("Open the command bar")
+        .accessibilityLabel("Open the command bar")
+    }
+
+    private var rows: some View {
+        let _ = data.version
+        let model = CommandBarPanel.shared.model
+        let pins = settings.prefs.pins
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Quick access").font(.ui(.xxs, .medium)).foregroundStyle(palette.ink3.color)
+                Spacer()
+                IconMenu("plus", help: "Add to Quick access") { addMenu(model) }
+            }
+            .padding(.leading, Space.md)
+            .padding(.trailing, Space.xs)
+            if pins.isEmpty {
+                Text("Add what you open most, or press ⌘P on any row in the bar.").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
+                    .padding(.horizontal, Space.md).frame(height: Self.rowHeight)
+            }
+            ForEach(Array(pins.enumerated()), id: \.element) { index, key in
+                pinned(key, model.row(for: key), index: index, count: pins.count)
+            }
+        }
+        .animation(Motion.spring(reduceMotion), value: pins)
+    }
+
+    private func pinned(_ key: String, _ row: BarRow?, index: Int, count: Int) -> some View {
+        let name = BarNames.describe(key)
+        let title = row?.title ?? name.name
+        let up = { settings.prefs.movePin(key, by: -1) }, down = { settings.prefs.movePin(key, by: 1) }
+        let remove = { settings.prefs.togglePin(key) }
+        return HStack(spacing: 10) {
+            BarIconView(icon: row?.icon ?? .symbol("questionmark")).opacity(row == nil ? 0.5 : 1)
+            Text(title.masked).font(.ui(.md)).foregroundStyle((row == nil ? palette.ink3 : palette.ink).color).lineLimit(1)
+            Text((row?.group ?? name.from).masked).font(.ui(.sm)).foregroundStyle(palette.ink3.color).lineLimit(1)
+            Spacer(minLength: Space.sm)
+            if hovering == key, dragging == nil {
+                IconButton("xmark", help: "Remove from Quick access", action: remove)
+            } else if index < 9 {
+                KeyCap(keys: "⌘\(index + 1)").opacity(0.6).padding(.trailing, Space.xs)
+            }
+        }
+        .padding(.leading, Space.md)
+        .padding(.trailing, Space.xs)
+        .frame(height: Self.rowHeight)
+        .background((dragging == key ? palette.selected : hovering == key ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color,
+                    in: .rect(cornerRadius: Radius.md, style: .continuous))
+        .contentShape(.rect)
+        .offset(y: dragging == key ? offset : 0)
+        .zIndex(dragging == key ? 1 : 0)
+        .onHover { inside in
+            if inside { hovering = key } else if hovering == key { hovering = nil }
+        }
+        .gesture(reorder(key, count: count))
+        .contextMenu {
+            Button("Move Up", action: up).disabled(index == 0)
+            Button("Move Down", action: down).disabled(index == count - 1)
+            Divider()
+            Button("Remove from Quick Access", action: remove)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityAction(named: "Move up", up)
+        .accessibilityAction(named: "Move down", down)
+        .accessibilityAction(named: "Remove", remove)
+    }
+
+    /// A row follows the pointer; passing half a row swaps places with it.
+    private func reorder(_ key: String, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { value in
+                if dragging != key {
+                    dragging = key
+                    moved = 0
+                }
+                while value.translation.height - CGFloat(moved) * Self.rowHeight > Self.rowHeight / 2, step(key, 1) {}
+                while value.translation.height - CGFloat(moved) * Self.rowHeight < -Self.rowHeight / 2, step(key, -1) {}
+                offset = value.translation.height - CGFloat(moved) * Self.rowHeight
+            }
+            .onEnded { _ in
+                withAnimation(Motion.spring(reduceMotion)) {
+                    offset = 0
+                    dragging = nil
+                }
+            }
+    }
+
+    /// False at either end of the list.
+    private func step(_ key: String, _ delta: Int) -> Bool {
+        let before = settings.prefs.pins
+        settings.prefs.movePin(key, by: delta)
+        guard settings.prefs.pins != before else { return false }
+        moved += delta
+        return true
+    }
+
+    @ViewBuilder private func addMenu(_ model: CommandBarModel) -> some View {
+        let choices = model.pinChoices
+        Section("Open now") { ForEach(choices.apps) { add($0) } }
+        Section("Tools") { ForEach(choices.tools) { add($0) } }
+        Section("Lowtide") { ForEach(choices.pages) { add($0) } }
+        Divider()
+        Button("Reset to Suggested") { settings.prefs.pins = BarPrefs.defaultPins }
+            .disabled(settings.prefs.pins == BarPrefs.defaultPins)
+    }
+
+    private func add(_ row: BarRow) -> some View {
+        Button(row.title) { settings.prefs.togglePin(row.stableKey) }
+    }
+
+    private func open(typing query: String?) {
+        CommandBarPanel.shared.show()
+        if let query { CommandBarPanel.shared.model.setQuery(query) }
     }
 }
 
@@ -125,23 +252,19 @@ private struct ExtensionTile: View {
     @State private var hovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                Image(systemName: ext.symbol).font(.system(size: 16)).foregroundStyle((on ? palette.ink2 : palette.ink4).color)
-                Spacer()
-                if !ext.alwaysOn {
-                    Toggle(ext.name, isOn: Binding(get: { on }, set: { _ in toggle() }))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                }
+        HStack(spacing: Space.sm) {
+            Image(systemName: ext.symbol).font(.system(size: 13)).frame(width: 18)
+                .foregroundStyle((on ? palette.ink2 : palette.ink4).color)
+            Text(ext.name).font(.ui(.xs)).foregroundStyle((on ? palette.ink : palette.ink3).color).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            if !ext.alwaysOn {
+                Toggle(ext.name, isOn: Binding(get: { on }, set: { _ in toggle() })).labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
-            Spacer(minLength: Space.sm)
-            Text(ext.name).font(.ui(.sm)).foregroundStyle((on ? palette.ink : palette.ink3).color).lineLimit(1)
         }
-        .padding(10)
-        .frame(height: 80)
-        .background((on ? palette.surface : ColorValue(r: 0, g: 0, b: 0, a: 0)).color, in: .rect(cornerRadius: Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Radius.md)
-            .strokeBorder((hovering ? palette.lineStrong : palette.line).color, style: StrokeStyle(lineWidth: 1, dash: on ? [] : [4, 3])))
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background((hovering ? palette.hover : ColorValue(r: 0, g: 0, b: 0, a: 0)).color, in: .rect(cornerRadius: Radius.md, style: .continuous))
+        .card(radius: Radius.md)
         .contentShape(.rect)
         .onTapGesture(perform: open)
         .onHover { hovering = $0 }
@@ -152,78 +275,7 @@ private struct ExtensionTile: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(ext.name), \(on ? "on" : "off")")
-    }
-}
-
-/// What the empty bar offers first; ⌘1–9 run them as soon as it opens.
-private struct QuickAccessPane: View {
-    @Environment(\.palette) private var palette
-    @Bindable private var settings = BarSettings.shared
-
-    var body: some View {
-        let pins = settings.prefs.pins
-        Pane("Quick access", subtitle: "First on the empty bar; ⌘1–9 run them. Add anything from the bar with ⌘P") {
-            if pins != BarPrefs.defaultPins {
-                Button("Reset") { settings.prefs.pins = BarPrefs.defaultPins }.buttonStyle(.lowtide(.quiet, size: .small))
-            }
-        } content: {
-            if pins.isEmpty {
-                Text("Nothing yet. Select a row in the bar and press ⌘P.").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    .padding([.horizontal, .bottom], Space.lg)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(pins.enumerated()), id: \.element) { index, key in
-                        let (name, from) = PinNames.describe(key)
-                        if index > 0 { Hairline(inset: Space.lg) }
-                        HStack(spacing: Space.sm) {
-                            KeyCap(keys: index < 9 ? "⌘\(index + 1)" : " ").frame(width: 30, alignment: .leading)
-                            Text(name).font(.ui(.sm)).foregroundStyle(palette.ink.color).lineLimit(1)
-                            Spacer(minLength: Space.sm)
-                            Text(from).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                            IconButton("arrow.up", help: "Move \(name) up") { settings.prefs.movePin(key, by: -1) }.disabled(index == 0)
-                            IconButton("arrow.down", help: "Move \(name) down") { settings.prefs.movePin(key, by: 1) }
-                                .disabled(index == pins.count - 1)
-                            IconButton("xmark", help: "Remove \(name)") { settings.prefs.togglePin(key) }
-                        }
-                        .padding(.horizontal, Space.lg)
-                        .frame(height: 36)
-                    }
-                }
-                .padding(.bottom, Space.xs)
-            }
-        }
-    }
-}
-
-/// A saved row's name and where it's from, read off its key.
-enum PinNames {
-    static func describe(_ key: String) -> (String, String) {
-        if key == "lowtide.ask" { return ("Ask about this Mac", "Lowtide") }
-        if key.hasPrefix("lowtide.page:"), let page = Page(rawValue: String(key.dropFirst(10))) {
-            return (page.title, page.space == .home ? "Lowtide" : "Lowtide · \(page.space.title)")
-        }
-        if key.hasPrefix("lowtide.action:"), let action = ActionRegistry.all.first(where: { $0.id == String(key.dropFirst(12)) }) {
-            return (action.title, "Lowtide")
-        }
-        if key.hasPrefix("lowtide.ssh:") {
-            let id = String(key.dropFirst(9))
-            return (CommandBarHooks.hosts().first { $0.id == id }?.name ?? "A removed host", "SSH")
-        }
-        if key.hasPrefix("ext."), let ext = BarSource(rawValue: String(key.dropFirst(4))).flatMap(BarExtension.of) {
-            return (ext.name, "Extension")
-        }
-        if key.hasPrefix("app.bundle."),
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: String(key.dropFirst(11))) {
-            return (FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""), "App")
-        }
-        if key.hasPrefix("app.") { return (URL(fileURLWithPath: String(key.dropFirst(4))).deletingPathExtension().lastPathComponent, "App") }
-        if key.hasPrefix("emoji.") { return (String(key.dropFirst(6)), "Emoji") }
-        if key.hasPrefix("folder.") { return (URL(fileURLWithPath: String(key.dropFirst(7))).lastPathComponent, "Folder") }
-        if key.hasPrefix("link."), let link = BarSettings.shared.prefs.links.first(where: { "link.\($0.id)" == key }) {
-            return (link.name, "Your shortcut")
-        }
-        guard let dot = key.firstIndex(of: ".") else { return (key, "") }
-        return (String(key[key.index(after: dot)...]), String(key[..<dot]))
+        .accessibilityAction(named: "Settings", open)
     }
 }
 
@@ -244,17 +296,14 @@ private struct BarExtensionSheet: View {
                     Text(ext.description).font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 }
             }
-            VStack(spacing: 0) {
-                SettingRow("In the bar") {
-                    if ext.alwaysOn {
-                        Text("Always on").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
-                    } else {
-                        Toggle("\(ext.name) in the bar", isOn: Binding(get: { settings.prefs.isOn(ext.id) }, set: { _ in settings.prefs.toggle(ext.id) }))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            if !ext.alwaysOn {
+                PrefsGroup {
+                    PrefsRow("In the bar") {
+                        PrefsSwitch("\(ext.name) in the bar",
+                                    isOn: Binding(get: { settings.prefs.isOn(ext.id) }, set: { _ in settings.prefs.toggle(ext.id) }))
                     }
                 }
             }
-            .card()
             switch ext.id {
             case .files: FilesSettings()
             case .links: LinksSettings()
@@ -287,10 +336,10 @@ private struct ListEditor: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             ForEach(items, id: \.self) { item in
                 HStack {
-                    Text(item).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle)
+                    Text(item.masked).font(.mono(.xs)).foregroundStyle(palette.ink2.color).lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                     Spacer()
-                    IconButton("xmark", help: "Remove \(item)") { remove(item) }
+                    IconButton("xmark", help: "Remove \(item.masked)") { remove(item) }
                 }
                 .frame(height: 28)
             }
@@ -319,7 +368,7 @@ private struct FilesSettings: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Search in").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
                 if settings.prefs.fileScopes.isEmpty {
-                    Text("No folders yet, so no files").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                    Text("Add a folder to find its files").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 }
                 ListEditor(items: settings.prefs.fileScopes.map(Paths.tilde), placeholder: "~/Documents", choose: chooseFolder) { folder in
                     if !settings.prefs.fileScopes.contains(folder) { settings.prefs.fileScopes.append(folder) }
@@ -329,7 +378,7 @@ private struct FilesSettings: View {
             }
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Skip").font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color)
-                Text("node_modules, .git, Pods and build folders are always skipped").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
+                Text("Build folders, node_modules and .git are always skipped").font(.ui(.xs)).foregroundStyle(palette.ink3.color)
                 ListEditor(items: settings.prefs.fileIgnores, placeholder: "*.log") { pattern in
                     if !settings.prefs.fileIgnores.contains(pattern) { settings.prefs.fileIgnores.append(pattern) }
                 } remove: { pattern in settings.prefs.fileIgnores.removeAll { $0 == pattern } }
@@ -362,8 +411,9 @@ private struct LinksSettings: View {
         VStack(alignment: .leading, spacing: Space.md) {
             ForEach(settings.prefs.links) { link in
                 HStack(spacing: Space.md) {
-                    Text(link.name).font(.ui(.sm)).foregroundStyle(palette.ink.color).frame(width: 96, alignment: .leading).lineLimit(1)
+                    Text(link.name.masked).font(.ui(.sm)).foregroundStyle(palette.ink.color).frame(width: 96, alignment: .leading).lineLimit(1)
                     Text(link.destination).font(.mono(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1).truncationMode(.middle)
+                        .privacyBlur()
                     Spacer()
                     IconButton("xmark", help: "Remove \(link.name)") { settings.prefs.links.removeAll { $0.id == link.id } }
                 }
@@ -408,10 +458,11 @@ private struct EmojiSettings: View {
     @Bindable private var settings = BarSettings.shared
 
     var body: some View {
-        SettingRow("Skin tone") {
-            Segmented($settings.prefs.skinTone, SkinTone.allCases.map { ($0, "👋" + ($0.modifier ?? "")) })
+        PrefsGroup {
+            PrefsRow("Skin tone") {
+                Segmented($settings.prefs.skinTone, SkinTone.allCases.map { ($0, "👋" + ($0.modifier ?? "")) })
+            }
         }
-        .card()
     }
 }
 
@@ -420,10 +471,12 @@ private struct ColorSettings: View {
     @Bindable private var settings = BarSettings.shared
 
     var body: some View {
-        SettingRow("Recent colors", hint: "\(settings.prefs.colors.count) picked") {
-            Button("Clear") { settings.prefs.colors = [] }.buttonStyle(.lowtide(.quiet, size: .small)).disabled(settings.prefs.colors.isEmpty)
+        PrefsGroup {
+            PrefsRow("Recent colors", hint: "\(settings.prefs.colors.count) picked") {
+                Button("Clear") { settings.prefs.colors = [] }.buttonStyle(.lowtide(.secondary, size: .small))
+                    .disabled(settings.prefs.colors.isEmpty)
+            }
         }
-        .card()
     }
 }
 
@@ -435,11 +488,11 @@ private struct RememberedSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            Text("Names and hidden rows").font(.title(.lg)).foregroundStyle(palette.ink.color)
+            Text("Your names and hidden rows").font(.title(.lg)).foregroundStyle(palette.ink.color)
             group("Names you gave", settings.prefs.aliases.sorted { $0.value < $1.value }.map { key, alias in
-                (key, "“\(alias)” → \(PinNames.describe(key).0)")
+                (key, "“\(alias)” → \(name(key))")
             }) { settings.prefs.setAlias($0, "") }
-            group("Never shown", settings.prefs.hidden.map { ($0, PinNames.describe($0).0) }) { settings.prefs.toggleHidden($0) }
+            group("Never shown", settings.prefs.hidden.map { ($0, name($0)) }) { settings.prefs.toggleHidden($0) }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }.buttonStyle(.primary).keyboardShortcut(.defaultAction)
@@ -450,6 +503,10 @@ private struct RememberedSheet: View {
         .background(palette.overlay.color)
     }
 
+    private func name(_ key: String) -> String {
+        CommandBarPanel.shared.model.row(for: key)?.title ?? BarNames.describe(key).name
+    }
+
     private func group(_ title: String, _ items: [(String, String)], remove: @escaping (String) -> Void) -> some View {
         Pane(title) {
             if items.isEmpty {
@@ -458,7 +515,7 @@ private struct RememberedSheet: View {
                 VStack(spacing: 0) {
                     ForEach(items, id: \.0) { key, label in
                         HStack {
-                            Text(label).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                            Text(label.masked).font(.ui(.sm)).foregroundStyle(palette.ink2.color).lineLimit(1)
                             Spacer()
                             IconButton("xmark", help: "Take back") { remove(key) }
                         }

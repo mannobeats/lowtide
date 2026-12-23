@@ -32,7 +32,18 @@ enum BarRows {
 
     // MARK: Lowtide
 
-    static func lowtide(_ model: CommandBarModel, query: String, hosts: [CommandBarHooks.Host]) -> [BarRow] {
+    /// What was typed, as a question for Ask, once it reads like one.
+    static func question(_ query: String, _ model: CommandBarModel) -> [BarRow] {
+        let question = query.trimmingCharacters(in: .whitespaces)
+        guard question.count >= 3, question.contains(" ") || question.hasSuffix("?") else { return [] }
+        var row = BarRow(id: "lowtide.ask.query", source: .lowtide, title: "Ask “\(question)”", keywords: [question],
+                         icon: .glyph("ask")) { _ in model.enterAsk(question) }
+        row.keepsOpen = true
+        row.kind = "Ask"
+        return [row]
+    }
+
+    static func lowtide(_ model: CommandBarModel, hosts: [CommandBarHooks.Host]) -> [BarRow] {
         var rows: [BarRow] = []
         var ask = BarRow(id: "lowtide.ask", source: .lowtide, title: "Ask about this Mac", subtitle: "Answered on this Mac by Apple Intelligence",
                          keywords: ["question ai assistant apple intelligence ask the floor", "lowtide"], icon: .glyph("ask")) { _ in
@@ -43,17 +54,6 @@ enum BarRows {
         ask.keepsOpen = true
         ask.shortcut = "⌘J"
         rows.append(ask)
-
-        let question = query.trimmingCharacters(in: .whitespaces)
-        if question.count >= 3, question.contains(" ") || question.hasSuffix("?") {
-            var asking = BarRow(id: "lowtide.ask.query", source: .lowtide, title: "Ask “\(question)”",
-                                subtitle: "Answered on this Mac by Apple Intelligence", keywords: [question], icon: .glyph("ask")) { _ in
-                model.enterAsk(question)
-            }
-            asking.keepsOpen = true
-            asking.kind = "Ask"
-            rows.append(asking)
-        }
 
         // The bar's own Ask row and the bar itself aren't actions inside it.
         for action in ActionRegistry.all where action.id != "ask" && action.id != "commandbar.open" {
@@ -139,7 +139,7 @@ enum BarRows {
         return rows
     }
 
-    /// The inline result for the typed text: sum, conversion, colour or date.
+    /// The inline result for the typed text: sum, conversion, color or date.
     static func answer(_ answer: BarAnswer) -> BarRow {
         let icon: BarIcon = answer.swatch.map(BarIcon.swatch) ?? .symbol(answer.kind == .date ? "calendar" : "equal")
         var row = BarRow(id: "answer.\(answer.kind.rawValue)", source: .calculator, title: answer.title, subtitle: answer.subtitle,
@@ -491,7 +491,7 @@ enum BarRows {
         return row
     }
 
-    /// The Colors view: the latest colour in every format, then the rest.
+    /// The Colors view: the latest color in every format, then the rest.
     static func colors(_ colors: [String], _ model: CommandBarModel) -> [BarRow] {
         guard let latest = colors.first, let swatch = Answers.parseColor(latest) else { return [pick(model)] }
         let formats = ColorFormats.all(latest).map { label, text in

@@ -5,6 +5,29 @@ import Testing
 
 /// Shortcuts, the Spotlight takeover, and the Mac readings behind the bar.
 @Suite struct CommandBarSystemTests {
+    /// Quick access showed "page:apps/updates" and "emptyTrash".
+    @Test func namesSavedRowsFromTheirKeys() {
+        func name(_ key: String) -> String { BarNames.describe(key).name }
+        #expect(name("lowtide.page:apps/updates") == "Updates")
+        #expect(BarNames.describe("lowtide.page:network/live").from == "Lowtide · Network")
+        #expect(name("action.emptyTrash") == "Empty trash")
+        #expect(name("tools.pickColor") == "Pick color")
+        #expect(name("ext.lowtide") == "Lowtide")
+        #expect(name("ext.emoji") == "Emoji")
+        #expect(name("app.bundle.com.apple.Safari") == "Safari")
+        #expect(name("app./Applications/Notes.app") == "Notes")
+        #expect(name("folder./tmp/Downloads") == "Downloads")
+        #expect(name("lowtide.ssh:3F2A") == "A removed host")
+        for key in BarPrefs.defaultPins { #expect(!name(key).contains(":") && name(key).first?.isUppercase == true) }
+    }
+
+    @Test func opensAnySchemeAsALink() {
+        for link in ["https://a.b", "tel:555", "mailto:a@b.c", "x-apple.systempreferences:com.apple.x", "obsidian://open"] {
+            #expect(Opener.isLink(link))
+        }
+        for path in ["/Applications/Notes.app", "~/Documents", "/tmp/a: b"] { #expect(!Opener.isLink(path)) }
+    }
+
     @Test func parsesShortcutNotation() {
         #expect(Hotkey(notation: "Alt+Space") == .defaultBar)
         #expect(Hotkey(notation: "Command+Space") == .commandSpace)

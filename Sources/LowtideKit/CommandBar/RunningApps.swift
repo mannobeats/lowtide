@@ -66,8 +66,7 @@ public enum Opener {
     /// it yields to the app about to open first; without that an app that
     /// wasn't running launched behind the window you were in.
     public static func open(_ target: String) async throws {
-        let isLink = target.contains("://") || target.hasPrefix("x-apple.") || target.hasPrefix("mailto:")
-        guard let url = isLink ? URL(string: target) : URL(fileURLWithPath: (target as NSString).expandingTildeInPath) else {
+        guard let url = isLink(target) ? URL(string: target) : URL(fileURLWithPath: (target as NSString).expandingTildeInPath) else {
             throw LowtideError.invalid("“\(target)” isn't a link macOS can open.")
         }
         let workspace = NSWorkspace.shared
@@ -83,6 +82,11 @@ public enum Opener {
         // Hidden (⌘H) apps stay hidden on reopen; show them.
         if app.isHidden { app.unhide() }
         app.activate()
+    }
+
+    /// Anything with a scheme ("tel:", "obsidian://…"); the rest are paths.
+    nonisolated static func isLink(_ target: String) -> Bool {
+        target.range(of: "^[a-zA-Z][a-zA-Z0-9+.-]*:", options: .regularExpression) != nil
     }
 
     /// Selects a file or folder in a Finder window.

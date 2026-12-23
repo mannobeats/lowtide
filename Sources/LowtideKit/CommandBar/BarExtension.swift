@@ -26,7 +26,7 @@ public struct BarExtension: Identifiable, Sendable {
                      category: .core, keywords: "folder finder places", opens: true),
         BarExtension(id: .links, name: "Your shortcuts", description: "Links, places and scripts you name", symbol: "link",
                      category: .core, keywords: "shortcuts links bookmarks scripts quicklinks", opens: true),
-        BarExtension(id: .calculator, name: "Calculator", description: "Sums, units, colours, dates and time zones",
+        BarExtension(id: .calculator, name: "Calculator", description: "Sums, units, colors, dates and time zones",
                      symbol: "plus.forwardslash.minus", category: .core,
                      keywords: "calculator math convert conversion units colour color date time zone", opens: false),
         BarExtension(id: .system, name: "System controls", description: "Dark mode, lock, sleep, volume, Wi-Fi",

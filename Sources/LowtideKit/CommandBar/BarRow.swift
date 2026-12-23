@@ -12,7 +12,7 @@ public enum BarSource: String, Codable, CaseIterable, Sendable {
 public enum BarIcon: Equatable, Sendable {
     /// Finder's icon for a file, folder or app.
     case file(String)
-    /// An SF Symbol, optionally in the destructive colour.
+    /// An SF Symbol, optionally in the destructive color.
     case symbol(String, destructive: Bool = false)
     /// One of the app's own glyphs (`Resources/glyphs`).
     case glyph(String)
@@ -70,7 +70,7 @@ public struct BarRow: Identifiable {
     public var value: String?
     public var shortcut: String?
     public var path: String?
-    /// What Return copies (answers, emoji, colours).
+    /// What Return copies (answers, emoji, colors).
     public var copy: String?
     /// What Tab puts in the field (calculator results).
     public var reuse: String?
