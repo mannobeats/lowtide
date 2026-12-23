@@ -121,7 +121,7 @@ private struct LeftoverFiles<Tabs: View>: View {
             Clean.Tile(glyph: "leftovers", size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text(leftover.name).font(.ui(.sm, .medium)).foregroundStyle(palette.ink.color).lineLimit(1)
-                Text(leftover.modified.map { "Last changed \(LowtideFormat.ago($0))" } ?? LowtideFormat.count(leftover.paths.count, "item"))
+                Text(leftover.modified.map { "Changed \(LowtideFormat.ago($0))" } ?? LowtideFormat.count(leftover.paths.count, "item"))
                     .font(.ui(.xxs)).foregroundStyle(palette.ink3.color).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
@@ -186,7 +186,7 @@ private struct LeftoverFiles<Tabs: View>: View {
         return VStack(alignment: .leading, spacing: Space.lg) {
             HStack(alignment: .center, spacing: Space.md) {
                 Text(LowtideFormat.bytes(bytes(visible))).font(.title(.display)).tracking(-1).monospacedDigit().foregroundStyle(palette.ink.color)
-                    .contentTransition(.numericText())
+                    .contentTransition(.numericText()).lineLimit(1).fixedSize()
                 Text("from \(LowtideFormat.count(visible.count, "app")) you no longer have").font(.ui(.sm)).foregroundStyle(palette.ink3.color)
                     .lineLimit(2)
                 Spacer(minLength: Space.sm)

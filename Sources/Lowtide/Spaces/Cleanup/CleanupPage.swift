@@ -64,6 +64,8 @@ private struct CachesView<Tabs: View>: View {
 
     private func matches(_ item: Reclaimable, _ needle: String) -> Bool {
         guard scope == .all || scope.rawValue == item.group.rawValue else { return false }
+        // Measured and empty: nothing to show or do.
+        if item.bytes == 0, store.state(item.id) == .idle, !store.unsized.contains(item.id) { return false }
         let narrowed = switch narrow {
         case .any: true
         case .safe: item.safety == .safe
@@ -124,6 +126,8 @@ private struct CachesView<Tabs: View>: View {
         .confirmation($confirm)
         .task {
             store.start()
+            // Here, not in the panel: it's empty until Docker has answered.
+            DockerStore.shared.start()
             while !Task.isCancelled {
                 await store.refreshDisk()
                 try? await Task.sleep(for: .seconds(30))
@@ -193,6 +197,7 @@ private struct CachesView<Tabs: View>: View {
     private func headline(selected: Int64) -> (String, String?) {
         let waiting = store.waiting
         let total = waiting.reduce(Int64(0)) { $0 + ($1.bytes ?? 0) }
+        let docker = DockerStore.shared.inventory?.unusedImageBytes ?? 0
         if store.cleaning { return ("\(LowtideFormat.bytes(store.freed)) freed so far", "You can keep working") }
         if store.freed > 0, selected == 0 { return ("\(LowtideFormat.bytes(store.freed)) freed", total > 0 ? "\(LowtideFormat.bytes(total)) more if you need it" : nil) }
         if store.counting || (waiting.isEmpty && !store.scannedCaches) {
@@ -203,7 +208,7 @@ private struct CachesView<Tabs: View>: View {
         if total == 0 { return ("Nothing to clean", "No caches or build folders worth removing") }
         if store.safeBytes == 0 { return ("\(LowtideFormat.bytes(total)) to look through", "\(LowtideFormat.count(waiting.count, "place")), none cleared for you") }
         return ("\(LowtideFormat.bytes(store.safeBytes)) you can safely remove",
-                "\(LowtideFormat.bytes(total)) in \(LowtideFormat.count(waiting.count, "place")). Tools bring it back when they need it")
+                "\(LowtideFormat.bytes(total)) in \(LowtideFormat.count(waiting.count, "place"))" + (docker > 0 ? ", and \(LowtideFormat.bytes(docker)) of unused Docker images" : ""))
     }
 }
 

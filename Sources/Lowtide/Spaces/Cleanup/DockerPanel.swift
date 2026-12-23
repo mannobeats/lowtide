@@ -31,7 +31,6 @@ struct DockerPanel: View {
                 if let inventory = store.inventory { DockerManager(inventory: inventory, store: store, search: search) }
             }
         }
-        .task { store.start() }
     }
 }
 

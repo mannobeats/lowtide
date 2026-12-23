@@ -131,7 +131,8 @@ final class LensStore {
             // Rows can have gone to the Trash since the listing.
             let at = index[folder].flatMap { list.indices.contains($0) && list[$0].path == folder ? $0 : nil } ?? list.firstIndex { $0.path == folder }
             guard let at else { continue }
-            list[at].bytes = report.bytes
+            // Counted again after a pause: the number holds until it's passed.
+            list[at].bytes = report.finished ? report.bytes : max(report.bytes ?? 0, list[at].bytes ?? 0)
             inside[folder] = report.parts
             if report.finished { growing.remove(folder) }
         }

@@ -118,7 +118,10 @@ final class CleanupStore {
 
     /// Places not cleaned yet.
     var waiting: [Reclaimable] {
-        all.filter { if case .cleaned = states[$0.id] { false } else { true } }
+        all.filter { item in
+            if case .cleaned = states[item.id] { return false }
+            return item.bytes != 0 || unsized.contains(item.id)
+        }
     }
 
     /// The hero's number: what can safely go.

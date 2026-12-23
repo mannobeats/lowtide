@@ -66,7 +66,10 @@ struct UpdatesPage: View {
                 apps
             }
         }
-        .onAppear { if model.scan == nil { model.check(force: false) } }
+        .onAppear {
+            if model.scan == nil { model.check(force: false) }
+            if let name = AppsLaunchView.select { openID = model.all.first { $0.name == name }?.id }
+        }
     }
 
     /// The sidebar's number, taken apart: apps and tools.

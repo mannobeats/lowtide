@@ -306,7 +306,8 @@ struct DuplicatesPage: View {
             // Picking a rule is a preference; the button selects by it.
             Segmented($store.keep, DuplicateFinder.KeepRule.allCases.map { ($0, $0.label) })
             Spacer(minLength: 0)
-            Button("Select the rest") { store.autoSelect(store.keep) }.buttonStyle(.secondary).disabled(store.scanning)
+            Button("Select the rest") { store.autoSelect(store.keep) }
+                .buttonStyle(.lowtide(store.selected.isEmpty ? .primary : .secondary, size: .regular)).disabled(store.scanning)
         }
         .onChange(of: store.keep) { if !store.selected.isEmpty { store.autoSelect(store.keep) } }
         LazyVStack(spacing: Space.md) {

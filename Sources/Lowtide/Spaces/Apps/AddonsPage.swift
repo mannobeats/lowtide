@@ -196,7 +196,13 @@ private struct KindList: View {
                 ForEach(groups, id: \.source) { group in
                     // Widgets and Safari extensions name their app in the row.
                     if group.list.contains(where: \.removable) { HStack {
-                        Text(group.source.masked).font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color).lineLimit(1)
+                        // `Chrome · Ana`: the profile is a person.
+                        let parts = group.source.components(separatedBy: " · ")
+                        HStack(spacing: 5) {
+                            Text(parts[0])
+                            if parts.count > 1 { Text(parts.dropFirst().joined(separator: " · ")).privacyBlur() }
+                        }
+                        .font(.ui(.xs, .semibold)).foregroundStyle(palette.ink2.color).lineLimit(1)
                         Text("\(group.list.count)").font(.ui(.xs)).monospacedDigit().foregroundStyle(palette.ink4.color)
                         Spacer()
                     }
@@ -245,7 +251,7 @@ private struct KindList: View {
                 }
             }
             Spacer(minLength: Space.sm)
-            Text(addon.bytes.map(LowtideFormat.bytes) ?? "–").font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
+            Text(addon.bytes.map(LowtideFormat.bytes) ?? (addon.removable ? "–" : "")).font(.mono(.xs)).monospacedDigit().foregroundStyle(palette.ink2.color)
         }
         .padding(.horizontal, Space.lg)
         .frame(minHeight: 46)

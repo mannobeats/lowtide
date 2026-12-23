@@ -347,6 +347,24 @@ final class AppsScratch {
     }
 }
 
+/// Receipts can list tens of thousands of files (a whole DAW).
+@Suite struct PackageRootsTests {
+    @Test func bigReceiptsAreQuick() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "lowtide-roots-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/Big.app/Contents", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: root + "/shared", withIntermediateDirectories: true)
+        for name in ["shared/mine.txt", "shared/other.txt", "Big.app/Contents/a"] { try Data().write(to: URL(fileURLWithPath: root + "/" + name)) }
+        let listed = (0..<30_000).map { root + "/Big.app/Contents/r\($0 % 300)/file\($0)" }
+        let paths = [root + "/Big.app", root + "/Big.app/Contents", root + "/Big.app/Contents/a", root + "/shared", root + "/shared/mine.txt"] + listed
+        let took = ContinuousClock().measure {
+            #expect(Footprint.packageRoots(paths, names: ["Big app"]).sorted() == [root + "/Big.app", root + "/shared/mine.txt"])
+        }
+        #expect(took < .seconds(2))
+        #expect(Footprint.components("/a//b/c/") == 3)
+    }
+}
+
 @Suite struct TreemapLayoutTests {
     @Test func areasFollowWeightsAndNothingOverlaps() {
         let box = CGRect(x: 10, y: 20, width: 600, height: 340)
