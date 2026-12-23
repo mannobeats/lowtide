@@ -7,7 +7,8 @@ import LowtideKit
 ///
 /// Messages are the object of a distributed notification named
 /// `dev.lowtide.stage.<pid>`: `page network/live`, `size 1280 820`,
-/// `theme paper`, `privacy on`, `action <action id>`.
+/// `theme paper`, `privacy on`, `action <action id>`, `icon hidden <key>`
+/// (moves a menu bar icon), `icons <file>` (writes where each one is).
 enum Stage {
     static func listenIfTesting() {
         guard ProcessInfo.processInfo.arguments.contains("--page") else { return }
@@ -28,6 +29,16 @@ enum Stage {
         case "palette": AppModel.shared.paletteOpen = argument == "on"
         case "sidebar": AppModel.shared.sidebarHidden = argument == "off"
         case "action": ActionRegistry.all.first { $0.id == argument }?.run()
+        case "icon":
+            guard words.count > 2 else { return }
+            let key = words[2...].joined(separator: " ")
+            if words[1] == "open" { MenuBarManager.shared.open(key) }
+            if let section = MenuBarSection(rawValue: words[1]) { MenuBarManager.shared.move(key, to: section, before: nil) }
+        case "always": MenuBarManager.shared.prefs.always = argument == "on"
+        case "icons":
+            let lines = MenuBarManager.shared.entries.map { "\($0.section.rawValue)\t\(Int($0.item.x))\t\($0.key)" }
+            let state = "reveal \(MenuBarManager.shared.reveal.rawValue) busy \(MenuBarManager.shared.busy) moving \(MenuBarManager.shared.moving ?? "-")"
+            try? (lines + [state]).joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
         case "size":
             guard words.count == 3, let width = Double(words[1]), let height = Double(words[2]),
                   let window = NSApp.windows.first(where: WindowRouter.isMain) else { return }

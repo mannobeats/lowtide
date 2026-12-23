@@ -32,27 +32,30 @@ struct IslandGeometry: Equatable {
 /// The Island, an optional extra: a black shape that grows out of the notch
 /// when you point at it, holding the icons you put there and live stats.
 /// Icons pinned beside the notch stay out as two small ears. The pointer is
-/// watched by polling its position, which needs no permission (a global
-/// event monitor would).
+/// watched only while it moves (a mouse monitor needs no permission), so a
+/// resting Mac does nothing for it.
 final class IslandPanel {
     static let shared = IslandPanel()
     /// How long the pointer rests on the notch before it opens, and how long
     /// it may stray before it closes.
     static let hover: Duration = .milliseconds(140)
-    static let away: TimeInterval = 0.38
+    static let away: Duration = .milliseconds(380)
     /// The view's closing animation.
     static let shrink: Duration = .milliseconds(220)
 
     let model = IslandModel()
     private var panel: NSPanel?
-    private var watcher: Task<Void, Never>?
+    private var monitors: [Any] = []
+    private var observer: NSObjectProtocol?
+    /// The pointer resting on the notch, or gone from the open Island.
+    private var waiting: Task<Void, Never>?
+    private var measured = Date.distantPast
     private var feed: Task<Void, Never>?
 
     func configure(_ on: Bool) {
-        watcher?.cancel()
-        watcher = nil
+        deafen()
         if on {
-            watcher = Task { await watch() }
+            listen()
         } else {
             model.open = false
             panel?.orderOut(nil)
@@ -136,54 +139,88 @@ final class IslandPanel {
         }
     }
 
-    private func watch() async {
-        var resting: Date?
-        var away: Date?
-        var measured = Date.distantPast
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(60))
-            // Screens come and go (a lid closes, a display plugs in).
-            if Date().timeIntervalSince(measured) > 2 {
-                measured = Date()
-                let fresh = IslandGeometry.current()
-                var room = Double.greatestFiniteMagnitude
-                if let fresh {
-                    let right = Double(fresh.frame.maxX)
-                    // macOS 27 has no window per icon: Accessibility says
-                    // where the first one (or «) starts.
-                    let edges = await Task.detached {
-                        MenuBarManager.overflowing
-                            ? MenuBarAX.items(quick: true).map(\.x).filter { $0 >= right }.sorted()
-                            : MenuBarPointer.statusEdges(rightOf: right)
-                    }.value
-                    if let first = edges.first { room = first - right }
-                }
-                let changed = fresh != model.geometry || abs(model.room - room) > 2
-                model.geometry = fresh
+    private func listen() {
+        let screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+                                                             queue: .main) { _ in
+            MainActor.assumeIsolated { IslandPanel.shared.measure() }
+        }
+        let moved: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        let global = NSEvent.addGlobalMonitorForEvents(matching: moved) { _ in IslandPanel.shared.pointerMoved() }
+        let local = NSEvent.addLocalMonitorForEvents(matching: moved) { event in
+            IslandPanel.shared.pointerMoved()
+            return event
+        }
+        monitors = [global, local].compactMap { $0 }
+        observer = screens
+        measure()
+    }
+
+    private func deafen() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        waiting?.cancel()
+        waiting = nil
+    }
+
+    /// Where the notch is and how much room its right ear has. As the
+    /// pointer comes near, and when screens change.
+    private func measure() {
+        measured = Date()
+        let fresh = IslandGeometry.current()
+        if fresh != model.geometry {
+            model.geometry = fresh
+            place()
+        }
+        guard let fresh, model.ears.right.isEmpty == false || MenuBarManager.shared.prefs.pins.contains(where: { $0.side == .right }) else { return }
+        Task {
+            let right = Double(fresh.frame.maxX)
+            // macOS 27 has no window per icon: Accessibility says where the
+            // first one (or «) starts.
+            let edges = await Task.detached {
+                MenuBarManager.overflowing
+                    ? MenuBarAX.items(.quick).map(\.x).filter { $0 >= right }.sorted()
+                    : MenuBarPointer.statusEdges(rightOf: right)
+            }.value
+            let room = edges.first.map { $0 - right } ?? .greatestFiniteMagnitude
+            if abs(model.room - room) > 2 {
                 model.room = room
-                if changed { place() }
+                place()
             }
-            guard let g = model.geometry else { continue }
-            let at = NSEvent.mouseLocation
-            if model.open {
-                let size = model.size
-                let rect = CGRect(x: g.frame.midX - size.width / 2, y: g.frame.maxY - size.height, width: size.width, height: size.height)
-                if rect.insetBy(dx: -10, dy: -10).contains(at) {
-                    away = nil
-                } else if Date().timeIntervalSince(away ?? { away = Date(); return Date() }()) > Self.away {
-                    away = nil
-                    close()
-                }
-            } else if g.frame.insetBy(dx: -2, dy: -2).contains(at) {
-                let since = resting ?? Date()
-                resting = since
-                if Date().timeIntervalSince(since) > 0.14 {
-                    resting = nil
-                    open()
-                }
+        }
+    }
+
+    private func pointerMoved() {
+        guard let g = model.geometry else { return }
+        let at = NSEvent.mouseLocation
+        if model.open {
+            let size = model.size
+            let rect = CGRect(x: g.frame.midX - size.width / 2, y: g.frame.maxY - size.height, width: size.width, height: size.height)
+            if rect.insetBy(dx: -10, dy: -10).contains(at) {
+                waiting?.cancel()
+                waiting = nil
             } else {
-                resting = nil
+                wait(Self.away) { $0.close() }
             }
+        } else if g.frame.insetBy(dx: -2, dy: -2).contains(at) {
+            wait(Self.hover) { $0.open() }
+        } else {
+            waiting?.cancel()
+            waiting = nil
+            // Close to the menu bar: check that nothing moved since.
+            if at.y > g.frame.minY - 60, Date().timeIntervalSince(measured) > 5 { measure() }
+        }
+    }
+
+    /// Does it once the pointer has stayed (on the notch, or away) that long.
+    private func wait(_ delay: Duration, _ body: @escaping (IslandPanel) -> Void) {
+        guard waiting == nil else { return }
+        waiting = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            waiting = nil
+            body(self)
         }
     }
 }
@@ -280,7 +317,7 @@ struct IslandView: View {
                         ForEach(pins) { pin in Tile(pin: pin) { model.error = $0 } }
                     }
                 } else if !manager.prefs.stats {
-                    Text("Right-click an icon in the bar under the chevron, or in Extensions, to add it here.")
+                    Text("Add icons in Extensions › Menu Bar.")
                         .font(.ui(.xs)).foregroundStyle(.white.opacity(0.55)).multilineTextAlignment(.center)
                         .padding(.horizontal, Space.xl)
                 }

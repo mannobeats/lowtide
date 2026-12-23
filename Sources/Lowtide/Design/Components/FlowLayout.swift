@@ -1,39 +1,50 @@
 import SwiftUI
 
-/// Lays out its children left to right, wrapping to new lines (chips, tags,
-/// filter buttons).
+/// Lays views out in lines, wrapping when a line is full.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    /// Lines end at the right edge instead of starting at the left one.
+    var trailing = false
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
+    /// The views' places from the top left, line by line, and the size they take.
+    private func lines(_ sizes: [CGSize], width: CGFloat) -> (places: [CGPoint], size: CGSize) {
+        var places: [CGPoint] = []
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+        var first = 0
+        func close() {
+            widest = max(widest, x - spacing)
+            // Centred on the line's height, and against the edge it belongs to.
+            let shift = trailing && width.isFinite ? width - (x - spacing) : 0
+            for index in first..<places.count {
+                places[index].x += shift
+                places[index].y += (line - sizes[index].height) / 2
+            }
+            first = places.count
+        }
+        for size in sizes {
             if x > 0, x + size.width > width {
+                close()
                 y += line + spacing
                 x = 0
                 line = 0
             }
+            places.append(CGPoint(x: x, y: y))
             x += size.width + spacing
             line = max(line, size.height)
-            widest = max(widest, x - spacing)
         }
-        return CGSize(width: proposal.width ?? widest, height: y + line)
+        close()
+        return (places, CGSize(width: max(widest, 0), height: y + line))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = lines(subviews.map { $0.sizeThatFits(.unspecified) }, width: proposal.width ?? .infinity).size
+        return CGSize(width: proposal.width.map { $0.isFinite ? $0 : size.width } ?? size.width, height: size.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                y += line + spacing
-                x = bounds.minX
-                line = 0
-            }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            line = max(line, size.height)
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        for ((view, size), place) in zip(zip(subviews, sizes), lines(sizes, width: bounds.width).places) {
+            view.place(at: CGPoint(x: bounds.minX + place.x, y: bounds.minY + place.y), proposal: ProposedViewSize(size))
         }
     }
 }

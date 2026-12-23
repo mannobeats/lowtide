@@ -103,7 +103,8 @@ final class MenuBarPictures {
         loaded = true
         guard let files = try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil) else { return }
         for url in files where url.pathExtension == "png" {
-            guard let (key, template) = Self.key(url), images[key] == nil, let image = NSImage(contentsOf: url) else { continue }
+            guard let (key, template) = Self.key(url), images[key] == nil, let image = NSImage(contentsOf: url),
+                  let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil), Self.monochrome(pixels) != nil else { continue }
             image.isTemplate = template
             images[key] = image
         }
@@ -156,15 +157,7 @@ final class MenuBarPictures {
         for item in items {
             if let window = MenuBarPointer.iconWindow(at: item.center, all),
                let shareable = content.windows.first(where: { Int($0.windowID) == window.id }) {
-                let config = SCStreamConfiguration()
-                config.width = Int(window.bounds.width * 2)
-                config.height = Int(window.bounds.height * 2)
-                config.showsCursor = false
-                config.ignoreShadowsSingleWindow = true
-                if let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: shareable),
-                                                                            configuration: config) {
-                    found[item.key] = shot(image, size: window.bounds.size)
-                }
+                if let image = await picture(of: shareable) { found[item.key] = shot(image, size: window.bounds.size) }
                 continue
             }
             if !looked {
@@ -182,19 +175,22 @@ final class MenuBarPictures {
         return found
     }
 
-    nonisolated private static func shot(_ image: CGImage, size: CGSize) -> Shot {
+    /// Nil for a picture with nothing on it: an icon caught between two places.
+    nonisolated private static func shot(_ image: CGImage, size: CGSize) -> Shot? {
+        guard let monochrome = monochrome(image) else { return nil }
         let picture = NSImage(cgImage: image, size: size)
         // The menu bar draws most icons in one colour for the wallpaper under
         // it (white on a dark one): as templates they take the page's ink.
-        picture.isTemplate = monochrome(image)
+        picture.isTemplate = monochrome
         let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
         return Shot(image: picture, png: png)
     }
 
     /// Nearly every visible pixel is grey: a template, not a coloured icon.
-    nonisolated static func monochrome(_ image: CGImage) -> Bool {
+    /// Nil when none is visible.
+    nonisolated static func monochrome(_ image: CGImage) -> Bool? {
         let width = image.width, height = image.height
-        guard width > 0, height > 0 else { return true }
+        guard width > 0, height > 0 else { return nil }
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -212,7 +208,7 @@ final class MenuBarPictures {
             let r = Int(pixels[index]), g = Int(pixels[index + 1]), b = Int(pixels[index + 2])
             if (max(r, g, b) - min(r, g, b)) * 255 / alpha > 40 { coloured += 1 }
         }
-        return seen == 0 || coloured * 10 < seen
+        return seen == 0 ? nil : coloured * 10 < seen
     }
 
     /// The menu bar agent's strip at the top of the main screen.
@@ -221,12 +217,19 @@ final class MenuBarPictures {
             $0.owningApplication?.bundleIdentifier == "com.apple.MenuBarAgent" && $0.frame.minY < 1 && $0.frame.height <= 50
                 && $0.frame.minX <= 0
         }) else { return nil }
-        let config = SCStreamConfiguration()
-        config.width = Int(window.frame.width * 2)
-        config.height = Int(window.frame.height * 2)
-        config.showsCursor = false
+        return await picture(of: window).map { ($0, window.frame) }
+    }
+
+    /// One window at its display's own scale: asked for more, macOS draws it
+    /// small in the corner of a larger picture (icons came out blank on
+    /// displays that aren't Retina).
+    nonisolated private static func picture(of window: SCWindow) async -> CGImage? {
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return nil }
-        return (image, window.frame)
+        let config = SCStreamConfiguration()
+        config.width = Int(filter.contentRect.width * CGFloat(filter.pointPixelScale))
+        config.height = Int(filter.contentRect.height * CGFloat(filter.pointPixelScale))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        return try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 }

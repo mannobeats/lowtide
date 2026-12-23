@@ -69,8 +69,10 @@ public enum MenuBarAX {
         let path: String?
     }
 
+    /// Every app that can have an icon: background-only ones can't, and some
+    /// of them take the whole timeout to say nothing.
     static func running() -> [Running] {
-        NSWorkspace.shared.runningApplications.map {
+        NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }.map {
             Running(pid: $0.processIdentifier, name: $0.localizedName ?? "", bundleId: $0.bundleIdentifier ?? "",
                     path: $0.bundleURL?.path)
         }
@@ -107,7 +109,7 @@ public enum MenuBarAX {
         return child
     }
 
-    private static func extras(_ app: Running) -> [(MenuBarItem, AXUIElement)] {
+    private static func extras(_ app: Running, timeout: Float = MenuBarAX.timeout) -> [(MenuBarItem, AXUIElement)] {
         let root = AXUIElementCreateApplication(app.pid)
         AXUIElementSetMessagingTimeout(root, timeout)
         guard let raw = value(root, "AXExtrasMenuBar"), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return [] }
@@ -156,23 +158,35 @@ public enum MenuBarAX {
     /// deadlocked: a few overlapping reads held every pool thread while
     /// their operations waited for one, and every `Task.sleep` in the app
     /// stopped waking (a stuck dictation pill, Quit doing nothing).
-    private static func read(_ apps: [Running]) -> [(MenuBarItem, AXUIElement)] {
+    private static func read(_ apps: [Running], timeout: Float = MenuBarAX.timeout) -> [(MenuBarItem, AXUIElement)] {
         let results = Results(apps.count)
         DispatchQueue.concurrentPerform(iterations: apps.count) { index in
-            results.set(index, extras(apps[index]))
+            results.set(index, extras(apps[index], timeout: timeout))
         }
         return results.all
     }
 
+    /// How much a read asks.
+    public enum Scan: Sendable {
+        /// Every app.
+        case all
+        /// Every app, and remembers the ones without an icon. Only while
+        /// every icon is on screen: an app whose icon is in macOS 27's
+        /// overflow says it has none. Just learned, it asks like `quick`.
+        case learn
+        /// Skips the apps `learn` found to have none a moment ago.
+        case quick
+    }
+
     /// Every item in the menu bar, left to right, macOS 27's « included.
-    /// Empty without Accessibility. `quick` skips processes that had none a
-    /// moment ago (for polling while an icon moves).
-    public static func items(quick: Bool = false) -> [MenuBarItem] {
+    /// Empty without Accessibility.
+    public static func items(_ scan: Scan = .all) -> [MenuBarItem] {
         guard trusted else { return [] }
         let apps = running()
-        let skip: Set<Int32> = quick ? quiet.withLock { Date().timeIntervalSince($0.since) < 30 ? $0.pids : [] } : []
+        let (known, age) = quiet.withLock { ($0.pids, Date().timeIntervalSince($0.since)) }
+        let skip = (scan == .quick && age < 30) || (scan == .learn && age < 4) ? known : []
         let found = read(apps.filter { !skip.contains($0.pid) }).map(\.0)
-        if !quick {
+        if scan == .learn, skip.isEmpty {
             let busy = Set(found.map(\.pid))
             quiet.withLock { $0 = (Set(apps.map(\.pid)).subtracting(busy), Date()) }
         }
@@ -207,11 +221,12 @@ public enum MenuBarAX {
     }
 
     /// Only these apps' items, left to right: MenuBarAgent's (the « button
-    /// and the system icons) and our own are cheap enough to check every
-    /// few seconds.
-    public static func items(of bundleIDs: Set<String>) -> [MenuBarItem] {
+    /// and the system icons) and our own are cheap to ask often. `patient`
+    /// waits a second for a busy app instead of taking no answer for no icon.
+    public static func items(of owners: Set<String>, patient: Bool = false) -> [MenuBarItem] {
         guard trusted else { return [] }
-        return read(running().filter { bundleIDs.contains($0.bundleId) }).map(\.0).sorted { $0.center < $1.center }
+        return read(running().filter { owners.contains($0.bundleId.isEmpty ? $0.name : $0.bundleId) }, timeout: patient ? 1 : timeout)
+            .map(\.0).sorted { $0.center < $1.center }
     }
 
     /// Opens or closes macOS 27's overflow, as clicking « does.
@@ -222,26 +237,12 @@ public enum MenuBarAX {
         return AXUIElementPerformAction(hit.1, kAXPressAction as CFString) == .success
     }
 
-    /// The front app's menus' right edges, left to right, in points (the
-    /// Apple menu first, then the app's name).
-    private static func menuEdges() -> [Double] {
-        guard trusted, let front = NSWorkspace.shared.frontmostApplication else { return [] }
-        let root = AXUIElementCreateApplication(front.processIdentifier)
-        AXUIElementSetMessagingTimeout(root, timeout)
-        guard let raw = value(root, kAXMenuBarAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return [] }
-        let menus = value(raw as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        return menus.compactMap { menu -> Double? in frame(menu).map { Double($0.maxX) } }.sorted()
-    }
-
-    /// Where the front app's menus end, in points from the left.
-    public static func menusRight() -> Double? { menuEdges().last }
-
-    /// Where the front app's name ends (macOS 27's open overflow puts icons
-    /// from a little past it, measured on 27.2: about 30 points) and where its
-    /// last menu ends.
-    public static func menus() -> (nameRight: Double?, right: Double?) {
-        let edges = menuEdges()
-        return (edges.count > 1 ? edges[1] : edges.first, edges.last)
+    /// macOS 27's « is under a point (a click there opens it).
+    public static func isOverflow(at point: CGPoint) -> Bool {
+        guard trusted else { return false }
+        return overflow(in: items(of: ["com.apple.MenuBarAgent"])).map {
+            abs(point.x - $0.center) <= $0.width / 2 + 6 && abs(point.y - $0.centerY) <= 22
+        } ?? false
     }
 
     /// The item under a point is `item`, by its owner and its own identifier

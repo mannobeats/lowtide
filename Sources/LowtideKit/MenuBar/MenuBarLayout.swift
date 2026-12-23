@@ -1,9 +1,7 @@
 import Foundation
 
-/// Where an icon lives. On macOS 26: always in the menu bar, behind the
-/// chevron, or only with ⌥-click on it. On macOS 27: in the menu bar, behind
-/// macOS's own «, or always hidden: in the overflow, but left of a marker so
-/// wide that « never has room to show them (Lowtide's bar and Show All do).
+/// Where an icon lives: in the menu bar, one click on the chevron away, or
+/// only when asked for by name (⌥-click, or the chevron's menu).
 public enum MenuBarSection: String, Codable, CaseIterable, Sendable {
     case shown, hidden, always
 
@@ -15,11 +13,11 @@ public enum MenuBarSection: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    public func hint(overflowing: Bool) -> String {
+    public var hint: String {
         switch self {
         case .shown: "Always in the menu bar"
-        case .hidden: overflowing ? "Behind « in the menu bar" : "In the bar under the chevron"
-        case .always: overflowing ? "Not even behind «: in Lowtide's bar, or with Show All" : "Only with ⌥-click on the chevron"
+        case .hidden: "One click away"
+        case .always: "Only with ⌥-click"
         }
     }
 
@@ -86,9 +84,9 @@ public enum MenuBarLayout {
     /// The accessibility ids of Lowtide's own markers start with this.
     public static let markerPrefix = "lowtide.menubar."
     public static let fixed: Set<String> = ["com.apple.menuextra.clock", "com.apple.menuextra.controlcenter"]
-    /// Icons macOS 27 keeps in the bar whatever room is left: the « button
-    /// and the privacy indicator for the camera and microphone.
-    public static let pinned: Set<String> = ["com.apple.menuextra.audiovideo"]
+    /// macOS 27's pills: the camera and microphone in use, and live
+    /// activities. They come and go, always leftmost, and can't be moved.
+    static let pills = ["av-module-pill", "live-activity-pill"]
 
     /// The key a marker has in the item list (`owner#identifier`).
     public static func markerKey(_ name: String, owner: String) -> String { "\(owner)#\(markerPrefix)\(name)" }
@@ -98,8 +96,10 @@ public enum MenuBarLayout {
 
     public static func isSystemOverflow(_ item: MenuBarItem) -> Bool { item.identifier.hasPrefix(MenuBarAX.overflowPrefix) }
 
-    /// Not an icon to list: a marker, or macOS 27's « button.
-    public static func listed(_ item: MenuBarItem) -> Bool { !isMarker(item) && !isSystemOverflow(item) }
+    public static func isPill(_ item: MenuBarItem) -> Bool { pills.contains { item.identifier.hasPrefix($0) } }
+
+    /// Not an icon to list: a marker, macOS 27's « button or one of its pills.
+    public static func listed(_ item: MenuBarItem) -> Bool { !isMarker(item) && !isSystemOverflow(item) && !isPill(item) }
 
     static func isFixed(_ item: MenuBarItem, among listed: [MenuBarItem]) -> Bool {
         if fixed.contains(item.identifier) { return true }
@@ -126,17 +126,15 @@ public enum MenuBarLayout {
 
     /// macOS 27: what the menu bar holds, from what Accessibility reports
     /// now. Left of the always-hidden marker is always hidden, left of the
-    /// divider hidden, right of it shown. With macOS's overflow open (and the
-    /// always-hidden marker thin) every icon is reported and this is the
-    /// whole truth. Closed, the icons in it aren't reported: they're kept
-    /// from `remembered` (the last whole read) while their apps run, hidden
-    /// when the divider is in the bar (everything left of it is in the
-    /// overflow), else in the section they had. Open with the always-hidden
-    /// marker wide, its icons are left out of the overflow: they're kept too.
-    /// `running` holds each running app's `owner`. Nothing is ever put back
-    /// where it was: the menu bar's order wins.
+    /// divider hidden, right of it shown: the menu bar's order wins over
+    /// what was remembered. Icons in macOS's overflow aren't reported until
+    /// it's open, so `seen` says how much is on screen: what isn't comes
+    /// from `remembered` (the last whole read), section and all, while its
+    /// app runs: an app too busy to answer hasn't moved its icon.
+    /// `running` holds each running app's `owner`. Left out, `seen` follows
+    /// from whether macOS's overflow is open.
     public static func reconcile(_ live: [MenuBarItem], divider: String, always: String? = nil, remembered: [MenuBarEntry],
-                                 running: Set<String>) -> [MenuBarEntry] {
+                                 running: Set<String>, seen: MenuBarReveal? = nil) -> [MenuBarEntry] {
         let ordered = live.sorted { $0.center < $1.center }
         let expanded = MenuBarAX.overflowOpen(in: ordered)
         let marker = ordered.first { $0.key == divider }
@@ -157,15 +155,12 @@ public enum MenuBarLayout {
             }
             return MenuBarEntry(item: item, section: section, fixed: isFixed(item, among: icons))
         }
-        if expanded && (always == nil || alwaysMarker != nil) { return fresh }
-        let seen = Set(fresh.map(\.key))
+        let extent = seen ?? (!expanded ? .none : always == nil || alwaysMarker != nil ? .all : .hidden)
+        if extent == .all { return fresh }
+        let known = Set(fresh.map(\.key))
         let missing = remembered.filter { entry in
-            !seen.contains(entry.key) && (entry.item.system || running.contains(owner(entry.item)))
-                && (!expanded || entry.section == .always)
-        }.map { entry -> MenuBarEntry in
-            var entry = entry
-            if marker != nil && entry.section != .always { entry.section = .hidden }
-            return entry
+            !known.contains(entry.key) && (entry.item.system || running.contains(owner(entry.item)))
+                && (extent == .none || entry.section == .always)
         }
         return missing + fresh
     }
@@ -203,113 +198,12 @@ public enum MenuBarLayout {
         return (shown.first { $0.center > x && $0.key != key } ?? shown.last)?.key
     }
 
-    /// `key` sits just left of `anchor` in the menu bar (the « button and
-    /// empty slots don't count).
+    /// `key` sits just left of `anchor` in the menu bar (the « button, pills
+    /// and empty slots don't count).
     public static func isBefore(_ items: [MenuBarItem], _ key: String, _ anchor: String) -> Bool {
-        let order = items.filter { !isSystemOverflow($0) && $0.width >= 1 }.sorted { $0.center < $1.center }.map(\.key)
+        let order = items.filter { !isSystemOverflow($0) && !isPill($0) && $0.width >= 1 }.sorted { $0.center < $1.center }.map(\.key)
         guard let at = order.firstIndex(of: key) else { return false }
         return at + 1 < order.count && order[at + 1] == anchor
-    }
-}
-
-/// The width of macOS 27's markers, from how MenuBarAgent lays out the menu
-/// bar (measured on 27.2 with test status items, 21 Nov 2026):
-///
-/// - Every item that doesn't fit right of the notch (or of the front app's
-///   menus) goes into the overflow behind «, leftmost first. So a divider
-///   too wide to fit goes into the overflow with everything left of it, and
-///   « sits right beside the first shown icon: no gap in the menu bar.
-/// - Open, the overflow lays its icons out right to left, from just left of
-///   the notch to just past the front app's name, and leaves out whatever
-///   doesn't fit, leftmost first. The divider takes its width there as a
-///   blank, so when the hidden icons and that blank can't both fit, the
-///   divider stays in the menu bar instead and fills the room beside «
-///   (the old way: a gap, but every hidden icon reachable).
-/// - A marker wider than the open overflow's room (about 1 000 points on a
-///   14-inch screen) is dropped by macOS and hides nothing.
-/// - The always-hidden marker, left of the hidden icons, is nearly as wide as
-///   the open overflow: the icons left of it never fit there, so « never
-///   shows them. Thin, it lets them all show.
-public enum MenuBarFit {
-    /// A marker with nothing to hide.
-    public static let line = 9.0
-    /// Room too small for any icon.
-    public static let tolerance = 10.0
-    /// Between two icons in the menu bar.
-    public static let gap = 6.0
-    /// Between two icons in the open overflow.
-    public static let spacing = 7.0
-    /// Past the room by this much, the divider can't be drawn.
-    public static let margin = 12.0
-    /// macOS 27's « button.
-    public static let button = 18.0
-
-    /// Where the menu bar's icons start, and where the open overflow can put
-    /// them (left of the notch, past the front app's name), in points.
-    public struct Room: Sendable, Equatable {
-        public var areaLeft: Double
-        public var overflowLeft: Double
-        public var overflowRight: Double
-
-        public init(areaLeft: Double, overflowLeft: Double, overflowRight: Double) {
-            self.areaLeft = areaLeft
-            self.overflowLeft = overflowLeft
-            self.overflowRight = overflowRight
-        }
-
-        public var capacity: Double { max(0, overflowRight - overflowLeft) }
-    }
-
-    /// Where the divider goes: into the overflow (no gap) or into the menu bar.
-    public enum Mode: String, Sendable { case overflow, bar }
-
-    /// The first icon in the menu bar right of the hidden ones: right of the
-    /// divider when it's drawn, else right of « (or the first icon at all).
-    /// The camera and microphone indicator doesn't count: macOS keeps it.
-    public static func firstShown(_ items: [MenuBarItem], divider: String) -> MenuBarItem? {
-        let ordered = items.sorted { $0.center < $1.center }
-        let after = ordered.first { $0.key == divider }?.right ?? MenuBarAX.overflow(in: ordered)?.right ?? -.infinity
-        return ordered.first {
-            $0.x >= after - 1 && MenuBarLayout.listed($0) && !MenuBarLayout.pinned.contains($0.identifier)
-        }
-    }
-
-    /// How much room the hidden icons take in the open overflow.
-    public static func hiddenWidth(_ widths: [Double]) -> Double {
-        widths.reduce(0) { $0 + $1 + spacing }
-    }
-
-    /// The width to give the divider so the first shown icon stays first:
-    /// just too wide for the menu bar when the hidden icons and its blank fit
-    /// in the open overflow, else as wide as the room beside « (never past
-    /// the overflow's room, where macOS would drop it).
-    public static func plan(firstShown: Double, room: Room, hidden: Double) -> (width: Double, mode: Mode) {
-        let need = (firstShown - room.areaLeft + margin).rounded(.up)
-        if need > line, hidden + need + spacing <= room.capacity { return (need, .overflow) }
-        let beside = (firstShown - gap - (room.areaLeft + button + 2 * gap)).rounded(.down)
-        return (max(line, min(beside, room.capacity - spacing)), .bar)
-    }
-
-    /// The next width after reading the menu bar at `width`, or nil when it's
-    /// where it should be. In the overflow the divider isn't reported; still
-    /// drawn, it wasn't wide enough (`dividerX` is where it starts). In the
-    /// menu bar it must be drawn; dropped, it narrows.
-    public static func next(width: Double, mode: Mode, drawn: Bool, dividerX: Double?, room: Room) -> Double? {
-        switch mode {
-        case .overflow:
-            guard drawn else { return nil }
-            let grown = (width + max(margin, (dividerX ?? room.areaLeft) - room.areaLeft + margin)).rounded(.up)
-            return grown < room.capacity ? grown : nil
-        case .bar:
-            guard !drawn, width > line else { return nil }
-            return max(line, width - 2 * margin)
-        }
-    }
-
-    /// The always-hidden marker: wide enough that nothing left of it fits in
-    /// the open overflow, narrow enough that macOS keeps it.
-    public static func alwaysWidth(_ room: Room) -> Double {
-        max(line, (room.capacity * 0.9).rounded(.down))
     }
 }
 
