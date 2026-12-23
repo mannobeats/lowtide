@@ -28,7 +28,6 @@ struct RunDetail: View {
                 }
                 .transition(.opacity)
             }
-            QuietNote("Processes are sampled four times a second and connections read from their sockets, so something that starts and ends in between can slip by. Files are the ones that changed while it ran, which can include another app writing at the same moment.", small: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
