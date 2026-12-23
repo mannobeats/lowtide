@@ -22,6 +22,11 @@ taken from its section here.
 - Install watch: two weeks at a glance, "To review", and each install's processes on a timeline.
 - Command bar: a live copy on its page with Quick access you drag into order, and "Ask Instead"
   when nothing matches.
+- System: a map of the chip's heat, watts for each app, and processes grouped by the app they
+  belong to, under a strip that shows who is using the Mac.
+- Toolchain: every package as a cell with the ones behind in amber, your PATH drawn as a map, and
+  runtimes on a timeline of how long they are supported.
+- Menu bar widgets are edited in place, on a copy of the menu bar.
 - Menu bar manager: right-click the ‹ for its menu, choose where new icons go, and arrange
   everything on a live copy of your menu bar.
 
@@ -49,6 +54,8 @@ taken from its section here.
   the Docker panel appears.
 - Fleet no longer crashes after some hours.
 - Protection no longer flags reading a quarantine mark, or Homebrew's own downloads.
+- CPU power is no longer 0 W or "Not reported" on chips that hide it, and a hot Mac is no longer
+  called cool.
 - Apps that were opened no longer show as "never opened".
 
 ## [1.3.0] - 2026-11-26

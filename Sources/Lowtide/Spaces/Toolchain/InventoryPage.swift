@@ -28,7 +28,7 @@ struct ManagerPicker: View {
             .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
         Picker("Package manager", selection: Binding(get: { model.inventoryManager ?? "" },
                                                      set: { model.inventoryManager = $0.isEmpty ? nil : $0 })) {
-            Text("All package managers").tag("")
+            Text("All managers").tag("")
             Divider()
             ForEach(owners, id: \.key) { id, name in Text(name).tag(id) }
         }

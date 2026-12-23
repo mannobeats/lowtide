@@ -153,19 +153,20 @@ struct ProcessesPage: View {
         let compact = selected != nil
         return Table(of: ProcessNode.self, selection: $selection, sortOrder: $columns) {
             TableColumn("Name", sortUsing: ProcessColumn(.name)) { node in NameCell(node: node, compact: compact) }
-                .width(min: 140, ideal: 200)
+                // Ideal widths that fit the smallest window; the rest is shared out.
+                .width(min: 130, ideal: 140)
             TableColumn("CPU", sortUsing: ProcessColumn(.cpu)) { node in
                 Cell(text: node.cpu >= 0.05 ? String(format: "%.1f%%", node.cpu) : "–", loud: loud.cpu(node))
             }
-            .width(min: 60, ideal: 72).alignment(.trailing)
+            .width(min: 60, ideal: 66).alignment(.trailing)
             TableColumn("GPU", sortUsing: ProcessColumn(.gpu)) { node in
                 Cell(text: node.gpu >= 0.05 ? String(format: "%.1f%%", node.gpu) : "–", loud: loud.gpu(node))
             }
-            .width(min: 52, ideal: 64).alignment(.trailing)
+            .width(min: 52, ideal: 58).alignment(.trailing)
             TableColumn("Memory", sortUsing: ProcessColumn(.memory)) { node in
                 Cell(text: SystemFormat.memory(node.memory), loud: loud.memory(node))
             }
-            .width(min: 64, ideal: 80).alignment(.trailing)
+            .width(min: 64, ideal: 72).alignment(.trailing)
             TableColumn("Power", sortUsing: ProcessColumn(.watts)) { node in
                 Cell(text: node.watts >= 0.005 ? SystemFormat.watts(node.watts) : "–", loud: loud.watts(node))
             }
@@ -175,7 +176,7 @@ struct ProcessesPage: View {
                 TableColumn("Disk", sortUsing: ProcessColumn(.disk)) { node in
                     Cell(text: node.diskRate >= 1024 ? SystemFormat.rate(node.diskRate) : "–", loud: loud.disk(node))
                 }
-                .width(min: 64, ideal: 84).alignment(.trailing)
+                .width(min: 64, ideal: 72).alignment(.trailing)
             }
         } rows: {
             ForEach(board.nodes) { node in

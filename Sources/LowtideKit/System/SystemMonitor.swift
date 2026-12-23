@@ -19,6 +19,7 @@ public actor SystemMonitor {
     private var interfaces: [Counters.Interface] = []
     private var at: ContinuousClock.Instant?
     private var tick = 0
+    private var lastParts: Parts = []
     private var diskSpace: DiskSpace?
     private var diskSpaceAt: ContinuousClock.Instant?
     private let energy = EnergyMeter()
@@ -85,7 +86,7 @@ public actor SystemMonitor {
     }
 
     /// One reading since the last, of the asked parts. The detail (sensors,
-    /// fans, battery) comes every third call.
+    /// fans, battery) comes every third call, and when more is asked for.
     public func step(_ parts: Parts = .all) -> SystemUpdate {
         if at == nil { prime(parts) }
         let now = ContinuousClock.now
@@ -107,7 +108,9 @@ public actor SystemMonitor {
         }
 
         tick += 1
-        let detailed = tick % 3 == 1
+        // At once when a page asks for more than was being read.
+        let detailed = tick % 3 == 1 || !parts.isSubset(of: lastParts)
+        lastParts = parts
         // The SMC has every sensor; the HID hub is the fallback.
         var sensors: [Sensor] = []
         if parts.contains(.sensors), detailed || everySensor.isEmpty {

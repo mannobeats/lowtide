@@ -424,6 +424,13 @@ private struct AppHeader: View {
     let update: AppUpdate?
     let adoptable: Cask?
 
+    @ViewBuilder private func origin(separator: Bool) -> some View {
+        if let opened = appsLastOpened(app) {
+            Text(separator && app.bundleID != nil ? opened + " · " : opened).foregroundStyle(palette.ink3.color)
+        }
+        if let id = app.bundleID { Text(id).font(.mono(.xxs)).textSelection(.enabled).help(id) }
+    }
+
     init(app: InstalledApp, update: AppUpdate?, adoptable: Cask?) {
         self.app = app
         self.update = update
@@ -441,9 +448,10 @@ private struct AppHeader: View {
                     if let bytes = app.bytes { Text(" · "); Text(LowtideFormat.bytes(bytes)).font(.mono(.xs)).monospacedDigit() }
                 }
                 .font(.ui(.xs)).foregroundStyle(palette.ink3.color).lineLimit(1)
-                HStack(spacing: 0) {
-                    if let opened = appsLastOpened(app) { Text(opened + " · ").foregroundStyle(palette.ink3.color) }
-                    if let id = app.bundleID { Text(id).font(.mono(.xxs)).textSelection(.enabled) }
+                // Side by side where both fit whole, else one under the other.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) { origin(separator: true) }
+                    VStack(alignment: .leading, spacing: 3) { origin(separator: false) }
                 }
                 .font(.ui(.xxs)).foregroundStyle(palette.ink4.color).lineLimit(1)
                 if update != nil || adoptable != nil {

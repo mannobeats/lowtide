@@ -131,9 +131,10 @@ final class NetworkModel {
     }
 
     /// A new snapshot. Out of sight, only alerts matter: the lists behind the
-    /// pages are rebuilt once a minute for the menu bar and Home.
+    /// pages are rebuilt once a minute for the menu bar and Home, once there
+    /// is something in them.
     private func sampled() async {
-        if WindowVisibility.shared.mainVisible || refreshedAt < .now - 60_000 {
+        if WindowVisibility.shared.mainVisible || !overview.ready || refreshedAt < .now - 60_000 {
             await refresh()
         } else {
             notifyAlerts(engine.alerts(after: lastAnnounced ?? 0), newest: engine.lastEventID)

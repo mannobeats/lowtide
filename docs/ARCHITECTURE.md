@@ -106,6 +106,19 @@ pull request.
 - Environment: `@Environment(\.palette)`, `\.spaceHue`. Privacy Mode: `text.masked`,
   `.privacyBlur()`, `Sensitive(text:)` (DESIGN.md, Privacy mode).
 
+## Menu bar manager on macOS 27
+
+- macOS drops a status item wider than half the screen, but overflows a chain of narrower ones from
+  the left. So hiding is a chain of blank items left of the ‹, longer than the widest screen; showing
+  is the chain gone. Nothing is measured or corrected while people work.
+- The ‹ is its own item. macOS lights up a whole pressed item, blank or not, so a clear panel
+  (`MenuBarCover`) takes the presses on the blank while the pointer is in the menu bar.
+- An item keeps its place only after one ⌘-drag, and loses it with `isVisible = false`.
+- `live-activity-pill-*` and `av-module-pill-*` are the system's own passing items: never list them
+  or anchor on them.
+- macOS 26 has no overflow of its own: there, single markers wider than any menu bar push icons out
+  (`MenuBarMarkers`).
+
 ## Design system (read DESIGN.md)
 
 Art (`Sources/Lowtide/Design/Art.swift`):

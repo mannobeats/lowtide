@@ -33,7 +33,9 @@ struct SensorsPage: View {
 
     @ViewBuilder private var content: some View {
         let groups = groups
-        if let detail = model.detail, !groups.isEmpty || (model.samples.count >= 3 && !detail.isEmpty) {
+        // The samples before this page opened didn't read every sensor.
+        let read = model.latest?.parts.contains(.sensors) ?? false
+        if let detail = model.detail, !groups.isEmpty || (read && !detail.isEmpty) {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.xl) {
@@ -58,7 +60,7 @@ struct SensorsPage: View {
                 }
                 .scrollContentBackground(.hidden)
             }
-        } else if model.samples.count >= 3 {
+        } else if read {
             EmptyState("No sensors to show", symbol: "thermometer.medium",
                        message: "This Mac didn't report any temperatures, fans or battery.")
         } else {

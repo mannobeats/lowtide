@@ -429,6 +429,17 @@ import Testing
 
 /// Reads this Mac. Loose checks: every Mac has memory and cores.
 @Suite struct SystemLiveTests {
+    /// A page that asks for every sensor gets them with its first reading,
+    /// not up to three seconds later.
+    @Test func askingForMoreBringsTheDetailAtOnce() async {
+        let monitor = SystemMonitor()
+        await monitor.prime([])
+        #expect(await monitor.step([]).detail != nil)
+        #expect(await monitor.step([]).detail == nil)
+        // The third reading, so not one of the regular turns.
+        #expect(await monitor.step([.heat, .sensors]).detail != nil)
+    }
+
     @Test func monitorReadsThisMac() async throws {
         let monitor = SystemMonitor()
         await monitor.prime()
