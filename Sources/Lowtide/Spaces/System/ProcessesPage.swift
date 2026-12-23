@@ -27,7 +27,7 @@ struct ProcessesPage: View {
             }
             content
         }
-        .systemFeed("page.processes", [.metrics, .processes])
+        .systemFeed("page.processes", [.chip, .power, .processes])
         .confirmation($confirm)
         .onChange(of: model.processes, initial: true) { _, list in
             guard let list else { return }
@@ -53,8 +53,7 @@ struct ProcessesPage: View {
 
     @ViewBuilder private var content: some View {
         if model.processes == nil {
-            SkeletonRows(count: 14, rowHeight: 28).padding(.horizontal, Space.xxl)
-            Spacer(minLength: 0)
+            ghost
         } else {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -98,6 +97,28 @@ struct ProcessesPage: View {
         }
     }
 
+    /// The page's shape for the second before the first list. It holds still:
+    /// under other windows nothing is read, and a shimmer would run on there.
+    private var ghost: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            RoundedRectangle(cornerRadius: Radius.md, style: .continuous).frame(height: 34)
+            ForEach(0..<12, id: \.self) { row in
+                HStack(spacing: Space.md) {
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).frame(width: 18, height: 18)
+                    Capsule().frame(width: [150, 110, 180, 130][row % 4], height: 9)
+                    Spacer()
+                    Capsule().frame(width: 48, height: 9)
+                }
+                .opacity(1 - Double(row) / 13)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(palette.fill.color)
+        .padding(.horizontal, Space.xxl)
+        .accessibilityElement()
+        .accessibilityLabel("Reading the processes")
+    }
+
     // MARK: Shares
 
     /// The biggest users of the measure the table is sorted by, against all
@@ -132,7 +153,7 @@ struct ProcessesPage: View {
         let compact = selected != nil
         return Table(of: ProcessNode.self, selection: $selection, sortOrder: $columns) {
             TableColumn("Name", sortUsing: ProcessColumn(.name)) { node in NameCell(node: node, compact: compact) }
-                .width(min: 140, ideal: 260)
+                .width(min: 140, ideal: 200)
             TableColumn("CPU", sortUsing: ProcessColumn(.cpu)) { node in
                 Cell(text: node.cpu >= 0.05 ? String(format: "%.1f%%", node.cpu) : "–", loud: loud.cpu(node))
             }
@@ -347,7 +368,6 @@ private struct Loudness {
 /// All there is of a measure as one bar, its biggest users in it by icon.
 private struct ShareStrip: View {
     @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     struct Shares {
         struct Part: Identifiable {
@@ -433,7 +453,6 @@ private struct ShareStrip: View {
         }
         .buttonStyle(.plain)
         .frame(width: max(width, 1))
-        .animation(reduceMotion ? nil : Motion.slow, value: width)
         .onHover { inside in
             if inside { hovered = part.id } else if hovered == part.id { hovered = nil }
         }

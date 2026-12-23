@@ -39,8 +39,10 @@ struct ProcessNode: Identifiable, Equatable {
 }
 
 /// The list as the page shows it: filtered, grouped and ordered once per
-/// reading, not once per row drawn. While the pointer is over the list rows
-/// keep their places, so what you're about to click doesn't move away.
+/// reading, not once per row drawn. Figures change with every reading, places
+/// with every other one: moving rows is most of what the page costs, and a
+/// list that shuffles less reads better. While the pointer is over the list
+/// rows keep their places, so what you're about to click doesn't move away.
 @Observable
 final class ProcessBoard {
     private(set) var nodes: [ProcessNode] = []
@@ -51,10 +53,12 @@ final class ProcessBoard {
     var grouped = true { didSet { rebuild(hold: false) } }
     @ObservationIgnored var pointing = false
     @ObservationIgnored private var rows: [ProcessRow] = []
+    @ObservationIgnored private var held = false
 
     func take(_ rows: [ProcessRow]) {
         self.rows = rows
-        rebuild(hold: pointing)
+        held = pointing || (!held && !nodes.isEmpty)
+        rebuild(hold: held)
     }
 
     func order(by sort: ProcessSort, reversed: Bool) {

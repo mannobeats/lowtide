@@ -39,9 +39,9 @@ struct SiliconPage: View {
 
     private var title: String {
         guard let sample = model.latest else { return model.chip?.name ?? "This Mac" }
-        let mood = SystemFormat.mood(thermal: sample.thermal, peak: sample.cpuPeak, cpu: sample.cpu, gpu: sample.gpu)
-        guard sample.power.total > 0 else { return mood }
-        return "\(mood) at \(Int(sample.power.total.rounded())) W"
+        // Words only: the hero animates its title, and a figure in it would
+        // have the whole header redrawing every second.
+        return SystemFormat.mood(thermal: sample.thermal, peak: sample.cpuPeak, cpu: sample.cpu, gpu: sample.gpu)
     }
 
     private var detail: String {
@@ -50,7 +50,9 @@ struct SiliconPage: View {
         if chip.efficiency == 0 { parts = ["\(chip.name) with \(chip.cores) cores"] }
         if chip.gpuCores > 0 { parts.append("\(chip.gpuCores) GPU cores") }
         parts.append("\(SystemFormat.memory(chip.memory)) of memory")
-        return parts.joined(separator: ", ")
+        let about = parts.joined(separator: ", ")
+        guard let watts = model.latest?.power.total, watts > 0 else { return about }
+        return "Drawing \(Int(watts.rounded())) W. \(about)"
     }
 }
 

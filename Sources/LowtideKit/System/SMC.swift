@@ -10,7 +10,9 @@ import IOKit
 final class SMC {
     private let connection: io_connect_t
     /// Each key's size and type never change: asked once, not every second.
-    private var infos: [String: (size: Int, type: UInt32)] = [:]
+    private var infos: [String: (code: UInt32, size: Int, type: UInt32)] = [:]
+    private let input = UnsafeMutableRawBufferPointer.allocate(byteCount: Offset.size, alignment: 8)
+    private let output = UnsafeMutableRawBufferPointer.allocate(byteCount: Offset.size, alignment: 8)
 
     private enum Offset {
         static let key = 0
@@ -38,39 +40,39 @@ final class SMC {
         self.connection = connection
     }
 
-    deinit { IOServiceClose(connection) }
+    deinit {
+        IOServiceClose(connection)
+        input.deallocate()
+        output.deallocate()
+    }
+
+    private static let float = fourCC("flt ")
 
     static func fourCC(_ key: String) -> UInt32 {
         key.utf8.prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 
-    private func call(_ input: [UInt8]) -> [UInt8]? {
-        var output = [UInt8](repeating: 0, count: Offset.size)
-        var size = Offset.size
-        let status = input.withUnsafeBytes { inBytes in
-            output.withUnsafeMutableBytes { outBytes in
-                IOConnectCallStructMethod(connection, 2, inBytes.baseAddress, Offset.size, outBytes.baseAddress, &size)
-            }
-        }
-        return status == KERN_SUCCESS && output[Offset.result] == 0 ? output : nil
+    /// One question to the driver; true when `output` holds its answer.
+    /// The two buffers are kept: a page asks a hundred of these a second.
+    private func call(_ command: Command, key: UInt32 = 0, size: Int = 0, index: UInt32 = 0) -> Bool {
+        input.initializeMemory(as: UInt8.self, repeating: 0)
+        input.storeBytes(of: key, toByteOffset: Offset.key, as: UInt32.self)
+        input.storeBytes(of: UInt32(size), toByteOffset: Offset.dataSize, as: UInt32.self)
+        input.storeBytes(of: index, toByteOffset: Offset.data32, as: UInt32.self)
+        input[Offset.data8] = command.rawValue
+        var length = Offset.size
+        let status = IOConnectCallStructMethod(connection, 2, input.baseAddress, Offset.size, output.baseAddress, &length)
+        return status == KERN_SUCCESS && output[Offset.result] == 0
     }
 
-    private static func put(_ value: UInt32, at offset: Int, in buffer: inout [UInt8]) {
-        withUnsafeBytes(of: value) { for (i, b) in $0.enumerated() { buffer[offset + i] = b } }
-    }
+    private func answer(at offset: Int) -> UInt32 { output.load(fromByteOffset: offset, as: UInt32.self) }
 
-    private static func get(at offset: Int, in buffer: [UInt8]) -> UInt32 {
-        buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
-    }
-
-    /// A key's size and type.
-    private func info(_ key: String) -> (size: Int, type: UInt32)? {
+    /// A key's code, size and type.
+    private func info(_ key: String) -> (code: UInt32, size: Int, type: UInt32)? {
         if let known = infos[key] { return known }
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        Self.put(Self.fourCC(key), at: Offset.key, in: &input)
-        input[Offset.data8] = Command.readKeyInfo.rawValue
-        guard let out = call(input) else { return nil }
-        let info = (size: Int(Self.get(at: Offset.dataSize, in: out)), type: Self.get(at: Offset.dataType, in: out))
+        let code = Self.fourCC(key)
+        guard call(.readKeyInfo, key: code) else { return nil }
+        let info = (code: code, size: Int(answer(at: Offset.dataSize)), type: answer(at: Offset.dataType))
         infos[key] = info
         return info
     }
@@ -78,12 +80,12 @@ final class SMC {
     /// A key's value as a number (`flt `, `ui8 `, `ui16`, `ui32`).
     func read(_ key: String) -> Double? {
         guard let info = info(key) else { return nil }
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        Self.put(Self.fourCC(key), at: Offset.key, in: &input)
-        Self.put(UInt32(info.size), at: Offset.dataSize, in: &input)
-        input[Offset.data8] = Command.readBytes.rawValue
-        guard let out = call(input) else { return nil }
-        return Self.decode(Array(out[Offset.bytes..<Offset.bytes + 32]), size: info.size, type: info.type)
+        guard call(.readBytes, key: info.code, size: info.size) else { return nil }
+        // Nearly every key is one of these.
+        if info.type == Self.float, info.size >= 4 {
+            return Double(output.load(fromByteOffset: Offset.bytes, as: Float.self))
+        }
+        return Self.decode(Array(output[Offset.bytes..<Offset.bytes + 32]), size: info.size, type: info.type)
     }
 
     static func decode(_ bytes: [UInt8], size: Int, type: UInt32) -> Double? {
@@ -102,11 +104,8 @@ final class SMC {
     }
 
     private func key(at index: UInt32) -> String? {
-        var input = [UInt8](repeating: 0, count: Offset.size)
-        input[Offset.data8] = Command.readIndex.rawValue
-        Self.put(index, at: Offset.data32, in: &input)
-        guard let out = call(input) else { return nil }
-        let raw = Self.get(at: Offset.key, in: out)
+        guard call(.readIndex, index: index) else { return nil }
+        let raw = answer(at: Offset.key)
         let bytes = [UInt8(raw >> 24 & 0xff), UInt8(raw >> 16 & 0xff), UInt8(raw >> 8 & 0xff), UInt8(raw & 0xff)]
         return String(bytes: bytes, encoding: .ascii)
     }
@@ -115,9 +114,8 @@ final class SMC {
     /// (two calls per key): read once and kept.
     func temperatureKeys() -> [String] {
         let count = UInt32(read("#KEY") ?? 0)
-        let flt = Self.fourCC("flt ")
         return (0..<min(count, 4000)).compactMap { key(at: $0) }
-            .filter { $0.hasPrefix("T") && info($0)?.type == flt }
+            .filter { $0.hasPrefix("T") && info($0)?.type == Self.float }
     }
 
     func temperatures(_ keys: [String]) -> [Sensor] {
